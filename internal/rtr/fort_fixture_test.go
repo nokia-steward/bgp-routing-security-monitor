@@ -140,9 +140,17 @@ func keys(m map[rtrtest.VRP]bool) []rtrtest.VRP {
 // waits for its End of Data. It returns the harness and the cache's
 // raven_rtr_protocol_errors_total before the replay (a later test may reuse
 // a port).
+//
+// The client runs on real seconds, not the harness's milliseconds: the
+// cache's Retry 600 is 10 minutes, so no End of Data timer (retry, refresh,
+// expire) can fire during the test. On milliseconds a client stalled for
+// 600ms under load (-race, a loaded machine) gave up on a query, reconnected,
+// and sent a Reset Query of its own (#98). Only the test's own deadlines bound
+// it now.
 func replayFort(t *testing.T, baseline []rtrtest.VRP, wire []rtrtest.WirePDU, result []rtrtest.VRP) (*harness, float64) {
 	t.Helper()
 	h, _ := newHealHarnessAt(t, 1)
+	h.unit = time.Second
 	h.srv.SetData(baseline, nil)
 	h.start(t)
 	h.synced(t)
@@ -280,8 +288,23 @@ func TestFortDelta220To221(t *testing.T) {
 		t.Errorf("after the resync the store holds %d VRPs, want the same %d", len(got), len(expected))
 	}
 	h.srv.NoQuery(100*time.Millisecond, "a second self-healing resync")
-	if r := resets(h); r != 2 {
-		t.Errorf("%d Reset Queries, want 2: the baseline and one resync", r)
+	// One session throughout: the baseline's Reset Query, the Serial Query
+	// the notify triggers, and the resync's Reset Query, on one connection.
+	qs := h.srv.Received()
+	var got []string
+	for _, q := range qs {
+		typ := fmt.Sprintf("serial %d", q.Serial)
+		if q.Type == rtrtest.PDUResetQuery {
+			typ = "reset"
+		}
+		if q.Conn != qs[0].Conn {
+			typ += " (new connection)"
+		}
+		got = append(got, typ)
+	}
+	if want := []string{"reset", "serial 0", "reset"}; !slices.Equal(got, want) {
+		t.Errorf("queries %q, want %q: the baseline, the delta and one resync, on one connection; events: %s",
+			got, want, h.summary())
 	}
 }
 
@@ -374,6 +397,9 @@ func TestFortDelta219To220(t *testing.T) {
 			if sy.VRPAnnounced != 764 || sy.VRPWithdrawn != 760 || sy.VRPAdded != 33 || sy.VRPRemoved != 29 {
 				t.Errorf("sync announced %d withdrawn %d added %d removed %d, want 764, 760, 33, 29",
 					sy.VRPAnnounced, sy.VRPWithdrawn, sy.VRPAdded, sy.VRPRemoved)
+			}
+			if n := len(h.eventsOf(telemetry.EventDisconnected)); n != 0 {
+				t.Errorf("%d disconnects during the replay, want none; events: %s", n, h.summary())
 			}
 		})
 	}
