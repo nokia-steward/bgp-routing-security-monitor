@@ -97,6 +97,45 @@ If you do set `api.listen` to a routable address, bind it to a management
 interface and firewall it to the hosts that run the CLI, as for BMP above.
 See [`api.listen`](../user-guide/configuration.md#api-section).
 
+### Slow and stalled API clients
+
+The API server bounds clients that are slow or have stopped responding, so
+that one of them cannot hold a connection, a goroutine and the routes it
+was being sent indefinitely. The limits are fixed:
+
+| Limit | Value | Applies to |
+|---|---|---|
+| Request headers | 10s | Every connection: a client must send its request headers within 10s of connecting, or RAVEN closes the connection. |
+| Idle keep-alive | 2m | A connection with no request for 2 minutes is closed. |
+| Streamed write stall | 5m | `/api/v1/routes` and `/api/v1/watch`: each write must complete within 5 minutes. |
+| Response write | 1m | Every other endpoint: writing the answer must finish within 1 minute of its first byte. |
+
+The stall limit applies to each write, not to the whole answer, so a client
+that keeps reading is never cut off, however long a full-table
+`/api/v1/routes` answer takes. `/api/v1/routes` writes in chunks of
+32 KiB, so a client has to read one chunk every 5 minutes to stay
+connected. A client that stops reading is disconnected 5 minutes after the
+socket buffers fill:
+
+- An `/api/v1/routes` answer that is cut off, by a stalled client or by an
+  error inside RAVEN after the answer started, ends without the final
+  chunk of its chunked encoding. The client sees a read error (an
+  unexpected EOF), never a body that ends cleanly with only part of the
+  routes. `raven routes` then exits non-zero. RAVEN logs a stalled client
+  at INFO (`dropping routes client: it stopped reading`) and an error
+  inside RAVEN at ERROR (`routes answer failed`). An answer that fails
+  before its first byte is an HTTP 500.
+- A `/api/v1/watch` subscriber that stops reading is disconnected and logged
+  at WARN (`dropping watch subscriber: it stopped reading`). While it is
+  stalled, its events beyond the 1024-event buffer count in
+  `raven_watch_events_dropped_total`. Disconnecting it counts nothing more.
+  `raven watch` reconnects unless it was started with `--once`.
+
+`raven routes --format json | less` stalls the answer while the pager waits
+for you. The pager can sit idle for up to 5 minutes once the socket buffers
+are full; after that, RAVEN disconnects it. To read at leisure, write the
+answer to a file first, or list it a page at a time with `--limit`.
+
 ## Decide who may scrape metrics
 
 The metrics endpoint (`outputs.prometheus.listen`, default `:9595`) binds to
