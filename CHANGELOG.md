@@ -51,6 +51,15 @@ All notable changes to RAVEN are recorded here.
   script now reads `routinator --version` and passes `--enable-aspa` only
   to Routinator 0.15.x and older. If it cannot read the version, it starts
   Routinator without the flag and warns.
+- RAVEN did not build for Windows: `GOOS=windows go build ./...` failed in
+  `raven check stealthy`, which set a socket option through a Unix file
+  descriptor
+  ([#104](https://github.com/nokia-steward/bgp-routing-security-monitor/issues/104)).
+  It builds now. On Windows, `raven check stealthy` without `--probe-via`
+  stops with `local probing is not supported on Windows` before it queries
+  the daemon. `--probe-via`, which probes from inside a Docker container,
+  works on Windows. CI now builds `windows/amd64` too (build only, no
+  tests), so this cannot break again unnoticed.
 
 ## v0.5.0 (2026-11-24)
 
