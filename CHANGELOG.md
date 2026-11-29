@@ -8,6 +8,20 @@ All notable changes to RAVEN are recorded here.
 - `raven rtr dump` writes the VRPs and ASPAs that an RTR cache serves at its first complete sync as JSON, in the layout of Routinator's `json` output, sorted and without duplicates, so that two caches compare with a plain diff. The metadata has the cache, the session ID, the serial, the RTR version, the time and the `data_fingerprint` of the monitor's telemetry; below RTR version 2 the `aspas` list is left out and the metadata says that ASPAs were unavailable.
 
 ### Changed
+- The API server bounds slow and stalled clients
+  ([#93](https://github.com/nokia-steward/bgp-routing-security-monitor/issues/93)).
+  A client must send its request headers within 10s, and an idle
+  keep-alive connection is closed after 2 minutes. On `/api/v1/routes` and
+  `/api/v1/watch` each write must complete within 5 minutes, so a client
+  that stops reading is disconnected while one that keeps reading is never
+  cut off, however long the answer takes. A pager reading
+  `raven routes --format json` can sit idle for those 5 minutes. Other
+  endpoints must finish writing
+  their answer within 1 minute of its first byte. Before, a client that
+  stopped reading held its connection, and the routes it was being sent,
+  for as long as it stayed connected. A watcher that is disconnected this
+  way adds nothing to `raven_watch_events_dropped_total`. See "Slow and
+  stalled API clients" in the deployment hardening guide.
 - `raven rtr dump` counts the records received, on standard error, only
   while a session is open, and says why a session ended when the cache has
   no data yet (Error Report 2, No Data Available). Against a cache that was
@@ -24,6 +38,13 @@ All notable changes to RAVEN are recorded here.
   checkout as the alternative.
 
 ### Fixed
+- An `/api/v1/routes` answer that fails after it has started now reaches
+  the client as a read error (an unexpected EOF), and `raven routes` exits
+  non-zero. The failure can be a route that cannot be encoded, a write
+  error or a stalled client. Before, a route that could not be encoded
+  ended the answer cleanly with a truncated JSON array, which a client
+  could take for the complete list
+  ([#93](https://github.com/nokia-steward/bgp-routing-security-monitor/issues/93)).
 - `lab/demo-master.sh` could not start Routinator 0.16 or later. It passed
   `--enable-aspa`, which Routinator 0.16 replaced with `--disable-aspa` when
   it turned ASPA on by default, and now rejects as an unknown option. The

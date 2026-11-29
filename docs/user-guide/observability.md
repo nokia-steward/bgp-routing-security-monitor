@@ -173,6 +173,10 @@ already in the table, by what caused them: `bmp` (an announcement) or `rtr`
 `raven watch` client that stops reading loses events once its buffer (1024
 events) is full; each one counts in `raven_watch_events_dropped_total`, and
 RAVEN logs once when a watcher starts dropping and once when it catches up.
+A watcher whose next event cannot be written for 5 minutes is
+disconnected (see [Slow and stalled API clients](../deployment/hardening.md#slow-and-stalled-api-clients)).
+Disconnecting it adds nothing to the counter, and the events still in its
+buffer are discarded with it.
 See [RTR bulk guard](configuration.md#rtr-bulk-guard) for the bulk metrics.
 
 #### Data staleness

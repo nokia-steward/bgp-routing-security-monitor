@@ -4,10 +4,13 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -210,6 +213,10 @@ type Server struct {
 	version   string
 	startTime time.Time
 	mux       *http.ServeMux
+	timeouts  timeouts
+	// marshalRoute encodes one route of an /api/v1/routes answer:
+	// json.MarshalIndent, replaced by tests to fail mid-answer.
+	marshalRoute func(v any, prefix, indent string) ([]byte, error)
 
 	// Watch subscribers
 	watchMu   sync.RWMutex
@@ -247,6 +254,9 @@ func NewServer(table *routetable.Table, bmpListen *bmp.Listener, vrpStore *store
 		startTime: time.Now(),
 		watchSubs: make(map[chan RouteResponse]*watcher),
 		mux:       http.NewServeMux(),
+		timeouts:  defaultTimeouts,
+
+		marshalRoute: json.MarshalIndent,
 	}
 	if bmpListen != nil {
 		s.bmpPeers = bmpListen
@@ -315,12 +325,7 @@ func (s *Server) Start(ctx context.Context, addr string) error {
 
 // Serve runs the API server on ln. Blocks until ctx is cancelled.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
-	srv := &http.Server{
-		Handler: s.mux,
-		BaseContext: func(l net.Listener) context.Context {
-			return ctx
-		},
-	}
+	srv := s.httpServer(ctx)
 
 	go func() {
 		<-ctx.Done()
@@ -356,18 +361,45 @@ func (s *Server) handleRoutes(w http.ResponseWriter, r *http.Request) {
 	}
 
 	names := map[netip.Addr]string{} // looked up once per router
-	out := newJSONArrayWriter(w)
+	w.Header().Set("Content-Type", "application/json")
+	sw := s.newStreamWriter(w, r)
+	out := newJSONArrayWriter(sw, s.marshalRoute)
 	for _, route := range routes {
 		name, ok := names[route.Router]
 		if !ok {
 			name = s.routerName(route.Router)
 			names[route.Router] = name
 		}
-		if !out.Add(s.routeResponse(route, name)) {
+		if err := out.Add(s.routeResponse(route, name)); err != nil {
+			s.failRoutes(w, sw, out.n, err)
 			return
 		}
 	}
-	out.Close() //nolint:errcheck
+	if err := out.Close(); err != nil {
+		s.failRoutes(w, sw, out.n, err)
+	}
+}
+
+// failRoutes ends an /api/v1/routes answer that failed after listing n
+// routes. Before its first byte has gone out the status can still say so;
+// after it, the 200 is sent and a cleanly ended body would pass for a
+// complete answer, so the handler aborts: net/http closes the connection
+// without the final chunk and the client reads an unexpected EOF.
+func (s *Server) failRoutes(w http.ResponseWriter, sw *streamWriter, n int, err error) {
+	var me *marshalError
+	switch {
+	case errors.As(err, &me):
+		s.log.Error("routes answer failed", "routes_written", n, "error", err)
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		s.log.Info("dropping routes client: it stopped reading", "stall", sw.stall, "routes_written", n)
+	default: // the client closed or reset the connection
+		s.log.Debug("routes client went away", "routes_written", n, "error", err)
+	}
+	if sw.sent == 0 {
+		http.Error(w, "listing routes: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	panic(http.ErrAbortHandler)
 }
 
 func (s *Server) handlePeers(w http.ResponseWriter, r *http.Request) {
@@ -491,9 +523,15 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleWatch streams route events via Server-Sent Events (SSE).
+//
+// Each event must be written within streamStallTimeout. A watcher whose
+// event cannot be, because it stopped reading, is dropped: unsubscribed and
+// disconnected. While it is stalled, events beyond its buffer are dropped
+// and counted in raven_watch_events_dropped_total as for any slow watcher;
+// dropping the watcher itself counts nothing, and the events still in its
+// buffer are discarded with it.
 func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	if _, ok := w.(http.Flusher); !ok {
 		http.Error(w, "streaming not supported", http.StatusInternalServerError)
 		return
 	}
@@ -522,23 +560,42 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 			s.log.Info("watch subscriber left while dropping events", "dropped", sub.dropped.Load())
 		}
 	}()
+	sw := s.newStreamWriter(w, r)
 	// Send the headers now: until the first event the client would
 	// otherwise not know the watch had started.
-	flusher.Flush()
+	if err := sw.Flush(); err != nil {
+		s.watchWriteFailed(sw, err)
+		return
+	}
 
 	ctx := r.Context()
+	var event []byte
 	for {
 		select {
 		case rr := <-ch:
 			data, _ := json.Marshal(rr)
-			w.Write([]byte("data: "))
-			w.Write(data)
-			w.Write([]byte("\n\n"))
-			flusher.Flush()
+			event = append(append(append(event[:0], "data: "...), data...), "\n\n"...)
+			if _, err := sw.Write(event); err != nil {
+				s.watchWriteFailed(sw, err)
+				return
+			}
+			if err := sw.Flush(); err != nil {
+				s.watchWriteFailed(sw, err)
+				return
+			}
 		case <-ctx.Done():
 			return
 		}
 	}
+}
+
+// watchWriteFailed logs why a watcher's stream ended on a failed write.
+func (s *Server) watchWriteFailed(sw *streamWriter, err error) {
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		s.log.Warn("dropping watch subscriber: it stopped reading", "stall", sw.stall)
+		return
+	}
+	s.log.Debug("watch subscriber went away", "error", err)
 }
 
 // routeToResponse is r in API output; routerName is its router's sysName,
@@ -615,32 +672,42 @@ func writeJSON(w http.ResponseWriter, v interface{}) {
 // jsonArrayWriter writes an indented JSON array one element at a time, so
 // that the memory an answer takes does not grow with its length.
 type jsonArrayWriter struct {
-	bw *bufio.Writer
-	n  int
+	bw      *bufio.Writer
+	marshal func(v any, prefix, indent string) ([]byte, error)
+	n       int // elements written
 }
 
-func newJSONArrayWriter(w http.ResponseWriter) *jsonArrayWriter {
-	w.Header().Set("Content-Type", "application/json")
+func newJSONArrayWriter(w io.Writer, marshal func(v any, prefix, indent string) ([]byte, error)) *jsonArrayWriter {
 	// Larger than net/http's own 4 KiB buffer, so that each HTTP chunk
 	// carries tens of routes rather than a few.
-	return &jsonArrayWriter{bw: bufio.NewWriterSize(w, 32<<10)}
+	return &jsonArrayWriter{bw: bufio.NewWriterSize(w, 32<<10), marshal: marshal}
 }
 
-// Add writes v as the array's next element. It reports false once the
-// element cannot be written, as when the client has gone.
-func (a *jsonArrayWriter) Add(v any) bool {
-	b, err := json.MarshalIndent(v, "  ", "  ")
+// marshalError is an element that could not be encoded, as opposed to a
+// write that failed.
+type marshalError struct{ err error }
+
+func (e *marshalError) Error() string { return "encode route: " + e.err.Error() }
+func (e *marshalError) Unwrap() error { return e.err }
+
+// Add writes v as the array's next element: a *marshalError if v cannot
+// be encoded, the write's error once the answer cannot be written, as when
+// the client has gone or stopped reading.
+func (a *jsonArrayWriter) Add(v any) error {
+	b, err := a.marshal(v, "  ", "  ")
 	if err != nil {
-		return false
+		return &marshalError{err}
 	}
 	sep := ",\n  "
 	if a.n == 0 {
 		sep = "[\n  "
 	}
-	a.n++
 	a.bw.WriteString(sep) //nolint:errcheck // bufio.Writer keeps the error for the Write below
-	_, err = a.bw.Write(b)
-	return err == nil
+	if _, err := a.bw.Write(b); err != nil {
+		return err
+	}
+	a.n++
+	return nil
 }
 
 // Close ends the array and flushes it.
