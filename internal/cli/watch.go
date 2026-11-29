@@ -11,11 +11,14 @@ import (
 	"net/http"
 	"net/url"
 	"os/signal"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/api"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/server"
 )
 
@@ -35,7 +38,14 @@ Events go to stdout, one line each. Everything else goes to stderr: when
 the stream ends or the daemon cannot be reached, raven watch says why and
 reconnects with backoff (1 s doubling to 30 s), and says so when the
 stream is back. Events sent while it was away are not replayed. With
---once it exits non-zero instead. Ctrl+C, SIGTERM and SIGHUP exit 0.`,
+--once it exits non-zero instead. Ctrl+C, SIGTERM and SIGHUP exit 0.
+
+With --heartbeat (default 15s; 0 turns it off) the daemon sends a
+heartbeat at that interval (held to 5s..5m), which is not printed. When
+the daemon reports that it dropped events because raven watch was not
+reading fast enough, raven watch says how many on stderr. When nothing at
+all arrives for three heartbeat intervals the stream is presumed dead and
+treated as ended. A daemon too old to send heartbeats is not timed out.`,
 		// As the root command: main prints the error, and an error that is
 		// not a usage error does not print the usage.
 		SilenceUsage:  true,
@@ -64,6 +74,15 @@ stream is back. Events sent while it was away are not replayed. With
 				params.Set("rib", v)
 			}
 			once, _ := cmd.Flags().GetBool("once")
+			hb, _ := cmd.Flags().GetDuration("heartbeat")
+			if hb < 0 {
+				return fmt.Errorf("invalid --heartbeat %v: want 0 (off) or a positive duration", hb)
+			}
+			if hb > 0 {
+				// Whole seconds on the wire, rounded up so that 500ms does
+				// not become 0 (off).
+				params.Set("heartbeat", strconv.FormatInt(int64((hb+time.Second-1)/time.Second), 10))
+			}
 
 			u := fmt.Sprintf("http://%s/api/v1/watch", *addr)
 			if len(params) > 0 {
@@ -85,6 +104,8 @@ stream is back. Events sent while it was away are not replayed. With
 	cmd.Flags().String("router", "", "filter by monitored router: its address or BMP sysName")
 	cmd.Flags().String("rib", "", ribFlagHelp)
 	cmd.Flags().Bool("once", false, "exit non-zero when the stream ends or fails, instead of reconnecting")
+	cmd.Flags().Duration("heartbeat", 15*time.Second,
+		"ask the daemon for a heartbeat at this interval (5s..5m); a stream silent for 3 intervals is presumed dead; 0 turns it off")
 	return cmd
 }
 
@@ -113,8 +134,12 @@ func runWatch(ctx context.Context, o watchOptions, stdout, stderr io.Writer) err
 		lastReason string    // the last connect failure reported, not repeated
 	)
 	for {
-		resp, err := openWatch(ctx, o.url)
+		// connCtx is this connection's: cancelling it closes the stream
+		// when it falls silent.
+		connCtx, cancelConn := context.WithCancel(ctx)
+		resp, err := openWatch(connCtx, o.url)
 		if ctx.Err() != nil {
+			cancelConn()
 			return nil
 		}
 		if err == nil {
@@ -130,17 +155,26 @@ func runWatch(ctx context.Context, o watchOptions, stdout, stderr io.Writer) err
 			}
 			connected, lastReason = true, ""
 			b.reset()
-			reason := streamWatch(resp.Body, stdout)
+			silence := silenceTimeout(resp.Header)
+			reason, dead := streamWatch(resp.Body, stdout, stderr, silence, cancelConn)
 			resp.Body.Close()
+			cancelConn()
 			if ctx.Err() != nil {
 				return nil
 			}
 			down = time.Now()
-			if o.once {
+			switch {
+			case dead && o.once:
+				return fmt.Errorf("raven watch: no data from server for %s; stream presumed dead", silence)
+			case dead:
+				fmt.Fprintf(stderr, "raven watch: no data from server for %s; stream presumed dead; reconnecting\n", silence)
+			case o.once:
 				return fmt.Errorf("watch stream from %s ended: %s", o.addr, reason)
+			default:
+				fmt.Fprintf(stderr, "raven watch: stream ended: %s; reconnecting\n", reason)
 			}
-			fmt.Fprintf(stderr, "raven watch: stream ended: %s; reconnecting\n", reason)
 		} else {
+			cancelConn()
 			if errors.Is(err, errWatchRefused) {
 				return err
 			}
@@ -193,26 +227,84 @@ func openWatch(ctx context.Context, u string) (*http.Response, error) {
 	return nil, fmt.Errorf("%s: %s", resp.Status, detail)
 }
 
+// silenceTimeout is how long a watch stream may send nothing before it is
+// presumed dead: three of the heartbeat intervals its response header
+// gives, or 0 (never) without one, from a watch that asked for none or a
+// daemon that sends none.
+func silenceTimeout(h http.Header) time.Duration {
+	n, err := strconv.ParseUint(h.Get(api.HeartbeatIntervalHeader), 10, 32)
+	if err != nil || n == 0 {
+		return 0
+	}
+	return 3 * time.Duration(n) * time.Second
+}
+
 // streamWatch writes each event of the stream body as a line to stdout
-// until the stream ends, and returns why it ended.
-func streamWatch(body io.Reader, stdout io.Writer) string {
+// until the stream ends, and returns why it ended. Heartbeats are not
+// printed; one whose drop count has risen since the last on this stream
+// (it counts from 0 on each connection) says how many events the daemon
+// dropped, on stderr. With a silence timeout, a stream that sends nothing
+// for that long is closed with kill, and dead is true.
+func streamWatch(body io.Reader, stdout, stderr io.Writer, silence time.Duration, kill func()) (reason string, dead bool) {
+	var timedOut atomic.Bool
+	alive := func() {}
+	if silence > 0 {
+		t := time.AfterFunc(silence, func() {
+			timedOut.Store(true)
+			kill()
+		})
+		defer t.Stop()
+		alive = func() { t.Reset(silence) }
+	}
+	var (
+		event   string // the current frame's event type: "" for a route
+		dropped uint64 // the drop count of the last heartbeat
+	)
 	sc := bufio.NewScanner(body)
 	sc.Buffer(nil, 1<<20)
 	for sc.Scan() {
-		data, ok := strings.CutPrefix(sc.Text(), "data: ")
+		alive()
+		line := sc.Text()
+		if line == "" { // the end of a frame
+			event = ""
+			continue
+		}
+		if v, ok := strings.CutPrefix(line, "event: "); ok {
+			event = v
+			continue
+		}
+		data, ok := strings.CutPrefix(line, "data: ")
 		if !ok {
 			continue
 		}
-		var r watchRoute
-		if err := json.Unmarshal([]byte(data), &r); err != nil {
-			continue
+		switch event {
+		case "":
+			var r watchRoute
+			if err := json.Unmarshal([]byte(data), &r); err != nil {
+				continue
+			}
+			fmt.Fprintln(stdout, r.line())
+		case "heartbeat":
+			var hb struct {
+				DroppedEvents uint64 `json:"dropped_events"`
+			}
+			if err := json.Unmarshal([]byte(data), &hb); err != nil {
+				continue
+			}
+			if hb.DroppedEvents > dropped {
+				fmt.Fprintf(stderr, "raven watch: %d events dropped by the server (subscriber too slow)\n", hb.DroppedEvents-dropped)
+				dropped = hb.DroppedEvents
+			}
 		}
-		fmt.Fprintln(stdout, r.line())
+		// Other event types are for newer clients: skipped.
+	}
+	if timedOut.Load() {
+		return "", true
 	}
 	if err := sc.Err(); err != nil {
-		return err.Error()
+		return err.Error(), false
 	}
-	return "the daemon closed it"
+	return "the daemon closed it", false
 }
 
 // roundGap is d to a tenth of a second, or a second from a minute on.

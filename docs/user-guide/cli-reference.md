@@ -691,6 +691,7 @@ raven watch --rib loc-rib --posture origin-invalid
 | `--afi` | Only stream routes of this address family: `ipv4` or `ipv6`. Default: both |
 | `--rib` | Only stream routes of these RIBs, comma-separated, with the same names as [`raven routes --rib`](#raven-routes). Default: the default view, `adj-rib-in-pre` and `loc-rib` |
 | `--once` | Do not reconnect. Exit 1, with the reason on stderr, when the stream ends or fails or the first connect fails |
+| `--heartbeat` | Ask the daemon for a heartbeat at this interval, held to 5s–5m. A stream that sends nothing, heartbeats included, for 3 intervals is presumed dead. `0` turns heartbeats off. Default: `15s`. See [Heartbeats and dropped events](#heartbeats-and-dropped-events) |
 
 Every filter you give applies, as with `raven routes`. Earlier releases sent
 only `--posture` to the daemon and ignored the other filters. Without
@@ -732,6 +733,44 @@ fails, or a first connect that fails, prints the reason to stderr and
 exits 1, so a script can tell that the daemon went away. Only Ctrl+C or a
 shutdown signal exits 0. Before this release, `raven watch` always
 behaved like this, and exited when the daemon restarted.
+
+### Heartbeats and dropped events
+
+A quiet stream and a dead one look the same, and a watcher that cannot
+keep up loses events at the daemon (see
+[Available Metrics](observability.md#available-metrics)). So
+`raven watch` asks the daemon for a heartbeat every `--heartbeat` (15 s by
+default; the daemon holds the interval to 5 s–5 min). Heartbeats are not
+printed. Each one carries how many events the daemon has dropped for this
+stream since it started:
+
+- When that count rises, `raven watch` prints one line to stderr with how
+  many more were dropped. The count starts again from 0 after a reconnect.
+- When nothing at all, not even a heartbeat, arrives for three intervals,
+  the stream is presumed dead. `raven watch` closes it and reconnects as
+  above. With `--once` it exits 1 instead.
+
+```text
+raven watch: 312 events dropped by the server (subscriber too slow)
+raven watch: no data from server for 45s; stream presumed dead; reconnecting
+```
+
+A daemon older than this release sends no heartbeats, and `raven watch`
+never presumes its stream dead. `--heartbeat 0` asks for none, and the
+stream is then exactly as before.
+
+On the wire, heartbeats are opt-in: `GET /api/v1/watch?heartbeat=<seconds>`
+(missing or `0`: none; a value that is not a whole number gets a 400). The
+answer then has a `Raven-Heartbeat-Interval` header with the interval used,
+after the 5–300 s clamp. The stream carries frames like this:
+
+```text
+event: heartbeat
+data: {"sent_at":"2026-11-29T14:02:15.123456789Z","dropped_events":312}
+```
+
+Route events stay unnamed `data:` frames, so a client that ignores named
+events, or does not ask for heartbeats, sees the stream unchanged.
 
 **Example output** (stderr, then stdout):
 

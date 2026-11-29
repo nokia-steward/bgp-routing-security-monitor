@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -229,14 +231,17 @@ type Server struct {
 // watcher that is reading; beyond it events are dropped and counted.
 const watchBuffer = 1024
 
-// watcher is one watch subscriber: its filter, and whether its buffer is
-// overflowing (events being dropped) and how many it has dropped in the
-// current overflow episode. NotifyRoute updates the counts under the read
-// lock, hence the atomics.
+// watcher is one watch subscriber: its filter, whether its buffer is
+// overflowing (events being dropped), how many it has dropped in the
+// current overflow episode (dropped, which the caught-up log reports and
+// resets), and how many since its stream started (droppedTotal, which its
+// heartbeats carry). NotifyRoute updates the counts under the read lock,
+// hence the atomics.
 type watcher struct {
-	filter      routeFilter
-	overflowing atomic.Bool
-	dropped     atomic.Uint64
+	filter       routeFilter
+	overflowing  atomic.Bool
+	dropped      atomic.Uint64
+	droppedTotal atomic.Uint64
 }
 
 // peerLister lists the BMP peers.
@@ -304,6 +309,7 @@ func (s *Server) NotifyRouteFrom(route *types.Route, source string) {
 		default:
 			metrics.WatchEventsDroppedTotal.Inc()
 			w.dropped.Add(1)
+			w.droppedTotal.Add(1)
 			if w.overflowing.CompareAndSwap(false, true) {
 				s.log.Warn("watch subscriber is not reading fast enough; dropping its events until it catches up",
 					"buffer", cap(ch))
@@ -530,6 +536,14 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 // and counted in raven_watch_events_dropped_total as for any slow watcher;
 // dropping the watcher itself counts nothing, and the events still in its
 // buffer are discarded with it.
+//
+// With ?heartbeat=N (seconds, held to 5..300; missing or 0: none), the
+// stream also carries an `event: heartbeat` frame every N seconds, events
+// or not, with when it was sent and how many events this watcher has lost
+// since its stream started. Heartbeats are written by this loop, never
+// through the event buffer, so they are never dropped; they go through the
+// same stall timeout as events, so they cannot keep a dead client's
+// stream open. A client that does not ask gets the stream unchanged.
 func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 	if _, ok := w.(http.Flusher); !ok {
 		http.Error(w, "streaming not supported", http.StatusInternalServerError)
@@ -541,21 +555,34 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	every, err := heartbeatInterval(r.URL.Query().Get("heartbeat"), s.timeouts.heartbeatMin, s.timeouts.heartbeatMax)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+	if every > 0 {
+		// The interval heartbeats come at, after the clamp: a client
+		// times the stream out from this, and its absence tells a client
+		// that this server sends none.
+		w.Header().Set(HeartbeatIntervalHeader, strconv.Itoa(int(every/time.Second)))
+	}
 
 	ch := make(chan RouteResponse, watchBuffer)
 	s.watchMu.Lock()
 	sub := &watcher{filter: f}
 	s.watchSubs[ch] = sub
 	s.watchMu.Unlock()
+	metrics.WatchSubscribers.Inc()
 
 	defer func() {
 		s.watchMu.Lock()
 		delete(s.watchSubs, ch)
 		s.watchMu.Unlock()
+		metrics.WatchSubscribers.Dec()
 		if sub.overflowing.Load() {
 			s.log.Info("watch subscriber left while dropping events", "dropped", sub.dropped.Load())
 		}
@@ -569,24 +596,69 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
+	var heartbeats <-chan time.Time // nil, never ready, without heartbeats
+	if every > 0 {
+		t := time.NewTicker(every)
+		defer t.Stop()
+		heartbeats = t.C
+	}
 	var event []byte
 	for {
 		select {
 		case rr := <-ch:
 			data, _ := json.Marshal(rr)
 			event = append(append(append(event[:0], "data: "...), data...), "\n\n"...)
-			if _, err := sw.Write(event); err != nil {
-				s.watchWriteFailed(sw, err)
-				return
-			}
-			if err := sw.Flush(); err != nil {
-				s.watchWriteFailed(sw, err)
-				return
-			}
+		case now := <-heartbeats:
+			data, _ := json.Marshal(watchHeartbeat{SentAt: now.UTC(), DroppedEvents: sub.droppedTotal.Load()})
+			event = append(append(append(event[:0], "event: heartbeat\ndata: "...), data...), "\n\n"...)
 		case <-ctx.Done():
 			return
 		}
+		if _, err := sw.Write(event); err != nil {
+			s.watchWriteFailed(sw, err)
+			return
+		}
+		if err := sw.Flush(); err != nil {
+			s.watchWriteFailed(sw, err)
+			return
+		}
 	}
+}
+
+// HeartbeatIntervalHeader is the watch response header that gives, in
+// seconds, the interval the stream's heartbeats come at. It is sent only
+// when the watch asked for heartbeats.
+const HeartbeatIntervalHeader = "Raven-Heartbeat-Interval"
+
+// watchHeartbeat is the data of a watch stream's heartbeat frame. SentAt
+// encodes as RFC 3339 with nanoseconds.
+type watchHeartbeat struct {
+	SentAt        time.Time `json:"sent_at"`
+	DroppedEvents uint64    `json:"dropped_events"`
+}
+
+// heartbeatInterval is a watch's ?heartbeat= value, in seconds, as an
+// interval: 0 (no heartbeats) when it is missing or 0, otherwise held to
+// least..most. A value that is not a non-negative integer is an error; one
+// too large for a uint64 is held to most.
+func heartbeatInterval(v string, least, most time.Duration) (time.Duration, error) {
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseUint(v, 10, 64)
+	if errors.Is(err, strconv.ErrRange) {
+		return most, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("invalid heartbeat %q: want a whole number of seconds", v)
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	if n > uint64(most/time.Second) {
+		return most, nil
+	}
+	return max(time.Duration(n)*time.Second, least), nil
 }
 
 // watchWriteFailed logs why a watcher's stream ended on a failed write.

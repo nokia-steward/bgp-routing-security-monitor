@@ -163,6 +163,7 @@ until the client stopped.
 ```text
 raven_route_posture_changes_total{source="rtr", from="origin-only", to="origin-invalid"}
 raven_watch_events_dropped_total                              # watch events dropped: a watcher not reading fast enough
+raven_watch_subscribers                                       # open raven watch streams (gauge)
 raven_events_rtr_bulk_changes_total                           # RTR updates reported as one rtr_bulk_change event
 raven_events_rtr_bulk_suppressed_actions_total                # per-route event actions the bulk guard did not run
 ```
@@ -177,6 +178,11 @@ A watcher whose next event cannot be written for 5 minutes is
 disconnected (see [Slow and stalled API clients](../deployment/hardening.md#slow-and-stalled-api-clients)).
 Disconnecting it adds nothing to the counter, and the events still in its
 buffer are discarded with it.
+`raven_watch_subscribers` is the number of open watch streams. It goes down
+whenever a stream ends, a stalled watcher's disconnect included. A watcher
+that asks for heartbeats also learns its own drop count from them, and
+`raven watch` reports it on stderr (see
+[Heartbeats and dropped events](cli-reference.md#heartbeats-and-dropped-events)).
 See [RTR bulk guard](configuration.md#rtr-bulk-guard) for the bulk metrics.
 
 #### Data staleness
