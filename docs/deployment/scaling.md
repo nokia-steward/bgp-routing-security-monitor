@@ -63,6 +63,51 @@ routes. See [Loc-RIB Monitoring](../user-guide/loc-rib.md).
 
 A route query uses memory and CPU on top of the table. `/api/v1/routes` sends each route as soon as it is encoded, but it still keeps a reference to every route that the filters match, and each page reads every one of them to find the next routes in key order ([#92](https://github.com/nokia-steward/bgp-routing-security-monitor/issues/92) tracks a walk that reads only the next page). List a large set of routes a page at a time with `raven routes --limit` and `--after` (the API's `limit` and `after`, see [raven routes](../user-guide/cli-reference.md#raven-routes)). Narrow the query when you can, for example with `--prefix` and `--match longer`. A larger `--limit` makes fewer passes over the table.
 
+## Setting a Go Memory Limit
+
+RAVEN is a Go program, so its peak memory depends on the Go garbage
+collector as well as the route table. On a production-scale deployment (a
+full table from several routers, about 2.8M routes in the default view and
+1.04M VRPs) the live heap is about 7.5GB and the resident size about 9GB.
+With Go's default setting (`GOGC=100`) the heap can grow to about twice the
+live set before a collection, and a large query, such as a full
+`/api/v1/routes` answer, pushed it to about 12GB. A streamed
+`/api/v1/routes` answer to a client that stops reading holds its routes
+until the 5-minute stall limit disconnects it (see
+[Slow and stalled API clients](hardening.md#slow-and-stalled-api-clients)),
+which adds to the peak.
+
+`GOMEMLIMIT` bounds these peaks. It is a soft limit: below it the collector
+behaves as usual, and as the heap nears it the collector works harder. Set
+it to about twice the live heap, `16GiB` for the deployment above, so that
+the collector stays relaxed in normal running and transient peaks stay
+bounded. A limit close to the live heap makes the collector run almost
+constantly and costs CPU.
+
+Under systemd, set it in a drop-in file,
+`/etc/systemd/system/raven.service.d/gomemlimit.conf`:
+
+```ini
+[Service]
+Environment=GOMEMLIMIT=16GiB
+```
+
+Then reload systemd, restart RAVEN and check that the running process has
+the variable:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart raven
+sudo cat /proc/$(systemctl show --property MainPID --value raven)/environ | tr '\0' '\n' | grep GOMEMLIMIT
+```
+
+With Docker, pass it to `docker run` with `-e GOMEMLIMIT=16GiB`.
+
+On a small host, for example an 8GB or 16GB VM, size the limit from the
+live heap your deployment actually reaches, not from the figures above, and
+leave room for anything else on the host, such as a validator: Routinator
+uses about 2GB resident.
+
 ## Multiple Routers, Single RAVEN Instance
 
 The recommended pattern for most networks is one RAVEN instance receiving BMP from all your routers:

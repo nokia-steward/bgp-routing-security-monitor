@@ -36,6 +36,12 @@ All notable changes to RAVEN are recorded here.
   (`linux/amd64`, `linux/arm64`) from
   `ghcr.io/nokia-steward/bgp-routing-security-monitor`, with building from a
   checkout as the alternative.
+- The scaling guide explains how to set Go's memory limit (`GOMEMLIMIT`):
+  about twice the live heap, for example `16GiB` for a full table from
+  several routers with a live heap of about 7.5GB, so that transient peaks
+  such as a full `/api/v1/routes` answer stay bounded without the garbage
+  collector running constantly. It shows a systemd drop-in, how to check
+  the running process's environment, and the Docker flag.
 
 ### Fixed
 - An `/api/v1/routes` answer that fails after it has started now reaches
