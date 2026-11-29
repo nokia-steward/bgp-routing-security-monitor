@@ -279,7 +279,7 @@ func TestWatchResendsFiltersOnReconnect(t *testing.T) {
 	waitFor(t, "three connects", func() bool { mu.Lock(); defer mu.Unlock(); return len(queries) >= 3 })
 	w.cancel()
 	w.wait(t, 2*time.Second)
-	want := "afi=ipv4&origin-asn=13335&peer=80.81.194.180&posture=secured&prefix=1.1.1.0%2F24&rib=loc-rib&router=br1.nyc"
+	want := "afi=ipv4&heartbeat=15&origin-asn=13335&peer=80.81.194.180&posture=secured&prefix=1.1.1.0%2F24&rib=loc-rib&router=br1.nyc"
 	mu.Lock()
 	defer mu.Unlock()
 	for i, q := range queries {

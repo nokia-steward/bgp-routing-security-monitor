@@ -31,6 +31,13 @@ var (
 		Help: "Total raven watch events dropped because a watcher was not reading fast enough.",
 	})
 
+	// Open /api/v1/watch streams: up on subscribe, down when the stream
+	// ends for any reason, a stalled watcher's disconnect included.
+	WatchSubscribers = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "raven_watch_subscribers",
+		Help: "Number of open raven watch streams.",
+	})
+
 	// RTR updates whose posture changes exceeded events.rtr-bulk-threshold:
 	// one rtr_bulk_change event each, in place of per-route events.
 	EventsRTRBulkChangesTotal = promauto.NewCounter(prometheus.CounterOpts{

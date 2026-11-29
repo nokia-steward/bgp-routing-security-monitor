@@ -62,7 +62,7 @@ func TestWatchSendsAllFilters(t *testing.T) {
 	runWatchOnce(t, srv, "--prefix", "1.1.1.0/24", "--origin-asn", "13335",
 		"--peer", "80.81.194.180", "--posture", "secured", "--router", "br1.nyc", "--rib", "loc-rib")
 	want := url.Values{"prefix": {"1.1.1.0/24"}, "origin-asn": {"13335"}, "peer": {"80.81.194.180"},
-		"posture": {"secured"}, "router": {"br1.nyc"}, "rib": {"loc-rib"}}
+		"posture": {"secured"}, "router": {"br1.nyc"}, "rib": {"loc-rib"}, "heartbeat": {"15"}}
 	if got.Encode() != want.Encode() {
 		t.Errorf("watch query = %q, want %q", got.Encode(), want.Encode())
 	}

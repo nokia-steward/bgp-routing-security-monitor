@@ -39,12 +39,19 @@ const (
 	// that the time a handler spends computing it does not count. The
 	// largest of these answers is a few megabytes.
 	responseWriteTimeout = time.Minute
+
+	// heartbeatMin and heartbeatMax bound the interval a watch client may
+	// ask heartbeats at (?heartbeat=): often enough to tell a dead stream
+	// within minutes, rarely enough that many watchers cost nothing.
+	heartbeatMin = 5 * time.Second
+	heartbeatMax = 300 * time.Second
 )
 
 // timeouts are the server's timeouts: the constants above, shortened by
 // tests.
 type timeouts struct {
 	readHeader, idle, streamStall, responseWrite time.Duration
+	heartbeatMin, heartbeatMax                   time.Duration
 }
 
 var defaultTimeouts = timeouts{
@@ -52,6 +59,8 @@ var defaultTimeouts = timeouts{
 	idle:          idleTimeout,
 	streamStall:   streamStallTimeout,
 	responseWrite: responseWriteTimeout,
+	heartbeatMin:  heartbeatMin,
+	heartbeatMax:  heartbeatMax,
 }
 
 // httpServer is the http.Server that Serve runs. It sets no WriteTimeout,
