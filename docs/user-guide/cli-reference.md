@@ -1149,6 +1149,11 @@ If ICMP fails, RAVEN automatically falls back to TCP SYN probes on port 80.
 Use `--probe-via` to run probes from inside a container that is part of the
 BGP topology.
 
+**Windows:** local probing (ICMP and the TCP fallback) is not supported on
+Windows. Without `--probe-via`, `raven check stealthy` exits with
+`local probing is not supported on Windows` before it queries the daemon.
+`--probe-via` works on Windows, since it only runs `docker exec`.
+
 ---
 
 ## raven check global
