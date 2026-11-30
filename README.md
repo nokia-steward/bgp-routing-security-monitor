@@ -76,7 +76,7 @@ Publishing BMP port 11019 exposes the listener. Set `bmp.allowed-routers` and re
 Full documentation including installation, CLI reference, demo lab, and
 production deployment guide:
 
-**[ritmukhe.github.io/raven-docs](https://ritmukhe.github.io/raven-docs)**
+**[nokia-steward.github.io/bgp-routing-security-monitor](https://nokia-steward.github.io/bgp-routing-security-monitor)**
 
 ## Demo Lab
 
