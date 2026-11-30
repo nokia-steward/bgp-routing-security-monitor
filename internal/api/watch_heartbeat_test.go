@@ -271,13 +271,45 @@ func TestWatchHeartbeatCarriesCumulativeDropCount(t *testing.T) {
 		t.Fatal("no events dropped in the first episode")
 	}
 	drain(d1)
-	notify(1) // caught up: the episode ends
+	// Caught up: the next event that fits ends the episode. The heartbeat
+	// drain stopped at can come before the handler has taken any event
+	// from its full buffer, so events go one at a time until one fits, as
+	// the global counter not moving shows. Any dropped on the way are still
+	// episode 1's, so d1 counts them too.
+	for extra := 0; ; extra++ {
+		if extra > 2*watchBuffer {
+			t.Fatalf("no event fitted in %d events after draining episode 1", extra)
+		}
+		n := droppedTotal(t)
+		notify(1)
+		if droppedTotal(t) == n {
+			break
+		}
+	}
+	d1 = uint64(droppedTotal(t) - before)
 	if w := slowWatcher(); w.overflowing.Load() || w.dropped.Load() != 0 {
 		t.Fatalf("after catching up: overflowing %v, episode count %d; want false, 0", w.overflowing.Load(), w.dropped.Load())
 	}
 
-	// Episode 2.
+	// Episode 2. Nothing reads the slow watcher, but its handler still gets
+	// a few more bytes into the socket now and then, and so takes a few
+	// events from its full buffer. The next event fits, which ends the
+	// overflow episode and resets the episode count, and the drops after it
+	// start a new one. If the last events all fit, the count is 0 (#121).
+	// So episode 2 goes on until an event is dropped, as the global counter
+	// shows. After that drop no event has fitted, so the episode count
+	// includes it.
 	notify(2 * watchBuffer)
+	for extra := 0; ; extra++ {
+		if extra > 2*watchBuffer {
+			t.Fatalf("no event dropped in %d events after episode 2", extra)
+		}
+		n := droppedTotal(t)
+		notify(1)
+		if droppedTotal(t) > n {
+			break
+		}
+	}
 	total := uint64(droppedTotal(t) - before)
 	if total <= d1 {
 		t.Fatalf("no events dropped in the second episode (total %d after %d)", total, d1)
