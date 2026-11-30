@@ -188,24 +188,129 @@ func TestPprofShutdownEndsInFlightCPUProfile(t *testing.T) {
 		t.Fatalf("GET profile = %d, want 200: %s", resp.StatusCode, body)
 	}
 
-	start := time.Now()
 	cancel()
-	waitGroupDone(t, &wg, 2*time.Second)
+	// The timeout only catches a hang: a 60s profile that shutdown failed to
+	// end. It is not a measure of how fast shutdown is.
+	waitGroupDone(t, &wg, 30*time.Second)
+
+	// wg drains only after every handler has returned, so the process-wide
+	// CPU profiler must already be free. No polling: if it is still on, the
+	// profile outlived the server.
+	if err := pprof.StartCPUProfile(io.Discard); err != nil {
+		t.Fatalf("CPU profiling still on after the pprof server stopped: %v", err)
+	}
+	pprof.StopCPUProfile()
+
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatalf("reading profile cut short by shutdown: %v (%d bytes)", err, len(body))
 	}
 	checkCPUProfile(t, body)
+}
 
-	// Once the handler has noticed, the process-wide CPU profiler is free.
-	deadline := time.Now().Add(2 * time.Second)
-	for pprof.StartCPUProfile(io.Discard) != nil {
-		if time.Now().After(deadline) {
-			t.Fatalf("CPU profiling still on %v after shutdown; the 60s profile outlived the server", time.Since(start))
-		}
-		time.Sleep(10 * time.Millisecond)
+// srv.Close, the backstop when the shutdown grace runs out, does not wait for
+// handlers. closeAndWait must, or a CPU profile could still be running after
+// the server reports it has stopped; and nothing may start once it has begun.
+func TestPprofHandlersCloseAndWaitWaitsForRunningHandlers(t *testing.T) {
+	p := newPprofHandlers()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	h := p.track(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(entered)
+		<-release
+	}))
+
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/debug/pprof/profile", nil))
+	}()
+	<-entered
+
+	waited := make(chan struct{})
+	var left []string
+	go func() {
+		// The bound is far beyond anything this test waits for: here the
+		// handler does return, and closeAndWait must wait for it.
+		left = p.closeAndWait(time.Minute)
+		close(waited)
+	}()
+	// closeAndWait must stay blocked while the handler runs. There is no
+	// signal for "blocked", so a short look is the best available; a broken
+	// closeAndWait returns at once and is caught here every time.
+	select {
+	case <-waited:
+		t.Fatal("closeAndWait returned while a handler was still running")
+	case <-time.After(50 * time.Millisecond):
 	}
-	pprof.StopCPUProfile()
+	close(release)
+	<-served
+	<-waited
+	if left != nil {
+		t.Fatalf("closeAndWait reported %v still running after the handler returned", left)
+	}
+
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/debug/pprof/profile", nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("request after closeAndWait = %d, want 503", w.Code)
+	}
+}
+
+// A handler that ignores cancellation and never returns must not hold up
+// shutdown: once the grace and the handler wait are both spent, the server
+// reports itself stopped and logs what it left running.
+func TestPprofShutdownDoesNotWaitForeverOnStuckHandler(t *testing.T) {
+	s, logs := newPprofTestServer("127.0.0.1:0")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) }) // free the goroutine once the test is over
+	mux := http.NewServeMux()
+	mux.HandleFunc("/debug/pprof/stuck", func(http.ResponseWriter, *http.Request) {
+		close(entered)
+		<-release // ignores cancellation and the closed connection alike
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var wg sync.WaitGroup
+	bounds := pprofShutdownBounds{grace: 50 * time.Millisecond, handlerWait: 100 * time.Millisecond}
+	s.servePprof(ctx, &wg, ln, mux, bounds)
+
+	go func() {
+		// The handler never answers; this returns when Close drops the
+		// connection.
+		if resp, err := http.Get("http://" + ln.Addr().String() + "/debug/pprof/stuck"); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	<-entered
+
+	start := time.Now()
+	cancel()
+	// Unbounded, this would never drain: the handler is still blocked when it
+	// does. The timeout is only a hang guard.
+	waitGroupDone(t, &wg, 30*time.Second)
+	// Timers never fire early, so this lower bound holds under any load.
+	if elapsed, min := time.Since(start), bounds.grace+bounds.handlerWait; elapsed < min {
+		t.Fatalf("shutdown returned after %v, before its grace and handler wait (%v) were spent", elapsed, min)
+	}
+
+	out := logs.String()
+	for _, want := range []string{
+		`level=WARN msg="pprof handlers still running after shutdown; not waiting for them"`,
+		"count=1",
+		"paths=[/debug/pprof/stuck]",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in shutdown log:\n%s", want, out)
+		}
+	}
 }
 
 // A profile that runs to its seconds= end arrives whole. Only one CPU profile

@@ -38,7 +38,20 @@ const (
 	// connections. Stopping the CPU profiler takes up to one 100ms sampling
 	// period, so this is ample.
 	pprofShutdownGrace = time.Second
+
+	// pprofHandlerWait bounds how long shutdown waits, after the grace above,
+	// for pprof handlers to return. Every handler here ends promptly once its
+	// connection is closed; this bound is for one that does not, which must
+	// not hold up the daemon's shutdown.
+	pprofHandlerWait = 5 * time.Second
 )
+
+// pprofShutdownBounds are the two shutdown waits, separate so tests can
+// shorten them.
+type pprofShutdownBounds struct {
+	grace       time.Duration // Shutdown, before falling back to Close
+	handlerWait time.Duration // for handlers to return, after that
+}
 
 // startPprof opens the debug.pprof listener and serves runtime profiles on it
 // until ctx is cancelled, registering the server goroutine on wg. It returns
@@ -66,11 +79,32 @@ func (s *Server) startPprof(ctx context.Context, wg *sync.WaitGroup) net.Addr {
 			"addr", bound.String())
 	}
 
-	srv := &http.Server{Handler: newPprofMux(ctx.Done()), ReadHeaderTimeout: pprofReadHeaderTimeout}
+	s.servePprof(ctx, wg, ln, newPprofMux(ctx.Done()),
+		pprofShutdownBounds{grace: pprofShutdownGrace, handlerWait: pprofHandlerWait})
+	s.log.Info("pprof endpoint started", "addr", bound.String(), "path", "/debug/pprof/")
+	return bound
+}
+
+// servePprof serves h on ln until ctx is cancelled, registering the server
+// goroutine on wg. wg drains once the server has shut down and its handlers
+// have returned, or once bounds.handlerWait has passed with some still
+// running; those are logged and left behind.
+func (s *Server) servePprof(ctx context.Context, wg *sync.WaitGroup, ln net.Listener, h http.Handler, bounds pprofShutdownBounds) {
+	handlers := newPprofHandlers()
+	srv := &http.Server{Handler: handlers.track(h), ReadHeaderTimeout: pprofReadHeaderTimeout}
 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		// Close drops connections but does not wait for their handlers, so
+		// without this a CPU profile or trace could still be switched on
+		// after wg drains.
+		defer func() {
+			if left := handlers.closeAndWait(bounds.handlerWait); len(left) > 0 {
+				s.log.Warn("pprof handlers still running after shutdown; not waiting for them",
+					"count", len(left), "paths", left, "waited", bounds.handlerWait)
+			}
+		}()
 		stopped := make(chan struct{})
 		go func() {
 			defer close(stopped)
@@ -79,7 +113,7 @@ func (s *Server) startPprof(ctx context.Context, wg *sync.WaitGroup) net.Addr {
 			// trace handlers also watch ctx: they end early, deliver what they
 			// have, and let Shutdown finish. Close is the backstop for a
 			// client that will not read its response.
-			sctx, cancel := context.WithTimeout(context.Background(), pprofShutdownGrace)
+			sctx, cancel := context.WithTimeout(context.Background(), bounds.grace)
 			defer cancel()
 			if err := srv.Shutdown(sctx); err != nil {
 				srv.Close()
@@ -93,9 +127,80 @@ func (s *Server) startPprof(ctx context.Context, wg *sync.WaitGroup) net.Addr {
 		// until the in-flight handlers have finished too.
 		<-stopped
 	}()
+}
 
-	s.log.Info("pprof endpoint started", "addr", bound.String(), "path", "/debug/pprof/")
-	return bound
+// pprofHandlers tracks the handlers running on the pprof server, by request
+// path, so shutdown can wait for them and name any that will not return.
+type pprofHandlers struct {
+	mu      sync.Mutex
+	closed  bool
+	next    uint64
+	running map[uint64]string // request id -> URL path
+	idle    chan struct{}     // closed once closed is set and running is empty
+}
+
+func newPprofHandlers() *pprofHandlers {
+	return &pprofHandlers{running: map[uint64]string{}, idle: make(chan struct{})}
+}
+
+// track wraps h so that each request is recorded while it runs. Requests that
+// arrive after closeAndWait has begun are refused, so the set of running
+// handlers can only shrink once shutdown is waiting on it.
+func (p *pprofHandlers) track(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			http.Error(w, "pprof endpoint is shutting down", http.StatusServiceUnavailable)
+			return
+		}
+		id := p.next
+		p.next++
+		p.running[id] = r.URL.Path
+		p.mu.Unlock()
+		defer func() {
+			p.mu.Lock()
+			delete(p.running, id)
+			if p.closed && len(p.running) == 0 {
+				close(p.idle)
+			}
+			p.mu.Unlock()
+		}()
+		h.ServeHTTP(w, r)
+	})
+}
+
+// closeAndWait refuses new requests and waits up to d for the running ones to
+// return. It returns the sorted paths of any still running when d is up, nil
+// if all returned. The handlers on this server are already ending by then:
+// profiles and traces watch the shutdown signal, and after Close their writes
+// fail at once.
+func (p *pprofHandlers) closeAndWait(d time.Duration) []string {
+	p.mu.Lock()
+	if !p.closed {
+		p.closed = true
+		if len(p.running) == 0 {
+			close(p.idle)
+		}
+	}
+	p.mu.Unlock()
+
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-p.idle:
+		return nil
+	case <-t.C:
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	left := make([]string, 0, len(p.running))
+	for _, path := range p.running {
+		left = append(left, path)
+	}
+	sort.Strings(left)
+	return left
 }
 
 // isLoopbackAddr reports whether a is a TCP address on a loopback interface
