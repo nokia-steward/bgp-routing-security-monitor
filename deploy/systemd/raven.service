@@ -1,0 +1,58 @@
+# systemd unit for the RAVEN daemon (raven serve), as run in production,
+# plus hardening that leaves RAVEN's listeners and files alone (below).
+# Memory settings are drop-ins in raven.service.d/ (GOMEMLIMIT, transparent
+# huge pages); see docs/deployment/scaling.md and deploy/README.md.
+#
+# Install:
+#   sudo useradd --system --create-home --home-dir /var/lib/raven --shell /usr/sbin/nologin raven
+#   sudo install -m 0644 raven.service /etc/systemd/system/
+#   sudo install -d /etc/systemd/system/raven.service.d
+#   sudo install -m 0644 raven.service.d/*.conf /etc/systemd/system/raven.service.d/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now raven
+
+[Unit]
+Description=RAVEN - Routing Analysis, Validation, and Event Network
+After=network.target
+# With an RPKI validator on the same host, start RAVEN after it, so that the
+# first RTR connection does not fail and wait out the reconnect backoff.
+# Uncomment and use the validator's unit name:
+#After=routinator.service
+#Wants=routinator.service
+
+[Service]
+Type=simple
+User=raven
+Group=raven
+ExecStart=/usr/local/bin/raven serve --config /etc/raven/raven.yaml
+Restart=on-failure
+RestartSec=5
+
+# Hardening. None of it restricts the filesystem, so RAVEN writes its
+# warm-start snapshots (persistence.snapshot_dir, default ~/.raven/snapshots
+# in the raven user's home) and any outputs.file path as before. Its
+# listeners (BMP :11019, API :11020, metrics :9595) are unprivileged ports,
+# so it needs no capabilities.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+# A filtered call fails with EPERM rather than killing the process.
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

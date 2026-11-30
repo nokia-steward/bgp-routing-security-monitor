@@ -1,0 +1,35 @@
+# Example Alertmanager configuration for RAVEN's alerts. Install as
+# /etc/alertmanager/alertmanager.yml.
+#
+#   amtool check-config /etc/alertmanager/alertmanager.yml
+#
+# One webhook receiver. REPLACE THE PLACEHOLDER URL below with your own
+# endpoint (a chat-ops relay, an incident tool's webhook, ...) before use:
+# Alertmanager will start with it, but every notification will fail.
+
+route:
+  receiver: raven-webhook
+  # One notification per alert and RTR cache / BMP router, so a cache going
+  # down and a router going down are told apart.
+  group_by: [alertname, cache, router]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: raven-webhook
+    webhook_configs:
+      # PLACEHOLDER: replace with your webhook endpoint.
+      - url: "https://webhook.invalid/REPLACE-ME/raven-alerts"
+        send_resolved: true
+
+inhibit_rules:
+  # While RAVEN itself is down, its other alerts are stale or cannot fire;
+  # do not page for them on top of RavenDown.
+  - source_matchers: [alertname="RavenDown"]
+    target_matchers: [alertname=~"Raven.+", alertname!="RavenDown"]
+    equal: [instance]
+  # Expired data is the stronger form of a stale or down session.
+  - source_matchers: [alertname="RavenRTRDataExpired"]
+    target_matchers: [alertname=~"RavenRTRStale|RavenRTRSerialStalled"]
+    equal: [instance, cache]

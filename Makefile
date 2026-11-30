@@ -9,7 +9,7 @@ LDFLAGS := -s -w \
   -X $(MODULE)/internal/buildinfo.Commit=$(COMMIT) \
   -X $(MODULE)/internal/buildinfo.Date=$(DATE)
 
-.PHONY: build build-linux run test lint check fuzz proto clean
+.PHONY: build build-linux run test lint check alerts fuzz proto clean
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/raven
@@ -27,8 +27,25 @@ test:
 lint:
 	golangci-lint run ./...
 
-check: lint
+check: lint alerts
 	go test ./...
+
+# Check and unit-test the Prometheus alert rules in deploy/prometheus/ with
+# a local promtool (from a Prometheus release). Without promtool it prints
+# a skip message and succeeds, so check passes; REQUIRE_PROMTOOL=1 (as in
+# CI) makes a missing promtool an error.
+PROMTOOL ?= promtool
+
+alerts:
+	@if [ -n "$(PROMTOOL)" ] && command -v $(PROMTOOL) >/dev/null 2>&1; then \
+		$(PROMTOOL) check rules deploy/prometheus/raven-alerts.yml && \
+		$(PROMTOOL) test rules deploy/prometheus/raven-alerts_test.yml && \
+		$(PROMTOOL) check config deploy/prometheus/prometheus.yml; \
+	elif [ -n "$(REQUIRE_PROMTOOL)" ]; then \
+		echo "alerts: $(PROMTOOL) not found" >&2; exit 1; \
+	else \
+		echo "alerts: $(PROMTOOL) not found; skipping the alert rule checks (install promtool from a Prometheus release)"; \
+	fi
 
 # Fuzz the BMP/BGP decoders, each target for FUZZTIME (default 5m). Not part
 # of check or CI. Failing inputs land in internal/bmp/testdata/fuzz/ and are

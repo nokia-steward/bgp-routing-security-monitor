@@ -1,0 +1,470 @@
+# promtool unit tests for raven-alerts.yml:
+#
+#   promtool test rules deploy/prometheus/raven-alerts_test.yml
+#
+# or `make alerts`. Every alert has at least one case where it fires and one
+# where it does not. Series times are minutes from 0 (interval 1m), and
+# time() at an eval_time is that many seconds since the epoch.
+rule_files:
+  - raven-alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  # ---------------------------------------------------------------- RavenDown
+  - name: RavenDown fires after 2m of failed scrapes
+    interval: 1m
+    input_series:
+      - series: 'up{job="raven", instance="localhost:9595"}'
+        values: '1x3 0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RavenDown
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: RavenDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: raven
+              instance: localhost:9595
+            exp_annotations:
+              summary: "RAVEN localhost:9595 is down"
+              description: "Prometheus has failed to scrape RAVEN at localhost:9595 for 2 minutes: the process is down, restarting, or its metrics listener is unreachable. No BMP or RTR alert can fire while it is down."
+
+  - name: RavenDown does not fire while scrapes succeed
+    interval: 1m
+    input_series:
+      - series: 'up{job="raven", instance="localhost:9595"}'
+        values: '1x10'
+      - series: 'up{job="node", instance="localhost:9100"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RavenDown
+        exp_alerts: []
+
+  # ------------------------------------------------------ RavenRTRSessionDown
+  - name: RavenRTRSessionDown fires 5m after a session goes to 0
+    interval: 1m
+    input_series:
+      - series: 'raven_rtr_session_state{job="raven", instance="localhost:9595", cache="rpki1.example.net:3323"}'
+        values: '1x10 0x20'
+      - series: 'raven_rtr_data_expired{job="raven", instance="localhost:9595", cache="rpki1.example.net:3323"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: RavenRTRSessionDown
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: RavenRTRSessionDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: raven
+              instance: localhost:9595
+              cache: rpki1.example.net:3323
+            exp_annotations:
+              summary: "RTR session to cache rpki1.example.net:3323 is down on localhost:9595"
+              description: "RAVEN localhost:9595 has had no RTR session with cache rpki1.example.net:3323 for 5 minutes (or has not connected to it since starting). Validation goes on with the last data received from it until that data expires."
+
+  - name: RavenRTRSessionDown fires whatever RAVEN's scrape job is called
+    interval: 1m
+    input_series:
+      - series: 'raven_rtr_session_state{job="bgp-monitor", instance="raven1:9595", cache="rpki1.example.net:3323"}'
+        values: '1x10 0x20'
+      - series: 'raven_rtr_data_expired{job="bgp-monitor", instance="raven1:9595", cache="rpki1.example.net:3323"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 17m
+        alertname: RavenRTRSessionDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: bgp-monitor
+              instance: raven1:9595
+              cache: rpki1.example.net:3323
+            exp_annotations:
+              summary: "RTR session to cache rpki1.example.net:3323 is down on raven1:9595"
+              description: "RAVEN raven1:9595 has had no RTR session with cache rpki1.example.net:3323 for 5 minutes (or has not connected to it since starting). Validation goes on with the last data received from it until that data expires."
+
+  - name: RavenRTRSessionDown fires for a cache that never connected
+    interval: 1m
+    input_series:
+      # The client started (data_expired exists) but no session came up.
+      - series: 'raven_rtr_data_expired{job="raven", instance="localhost:9595", cache="rpki2.example.net:3323"}'
+        values: '0x30'
+      - series: 'raven_rtr_session_state{job="raven", instance="localhost:9595", cache="rpki1.example.net:3323"}'
+        values: '1x30'
+      - series: 'raven_rtr_data_expired{job="raven", instance="localhost:9595", cache="rpki1.example.net:3323"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RavenRTRSessionDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: raven
+              instance: localhost:9595
+              cache: rpki2.example.net:3323
+            exp_annotations:
+              summary: "RTR session to cache rpki2.example.net:3323 is down on localhost:9595"
+              description: "RAVEN localhost:9595 has had no RTR session with cache rpki2.example.net:3323 for 5 minutes (or has not connected to it since starting). Validation goes on with the last data received from it until that data expires."
+
+  - name: RavenRTRSessionDown does not fire for a short reconnect or a connected cache
+    interval: 1m
+    input_series:
+      - series: 'raven_rtr_session_state{job="raven", instance="localhost:9595", cache="rpki1.example.net:3323"}'
+        values: '1x10 0x3 1x20'
+      - series: 'raven_rtr_data_expired{job="raven", instance="localhost:9595", cache="rpki1.example.net:3323"}'
+        values: '0x35'
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: RavenRTRSessionDown
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: RavenRTRSessionDown
+        exp_alerts: []
+
+  # ---------------------------------------------------- RavenRTRSerialStalled
+  - name: RavenRTRSerialStalled fires when the serial has not changed for over 1h
+    interval: 1m
+    input_series:
+      # Last serial change at t=0; time() passes 3600 at 60m.
+      - series: 'raven_rtr_last_serial_change_seconds{job="raven", instance="localhost:9595", cache="rpki1.example.net:3323"}'
+        values: '0x120'
+    alert_rule_test:
+      - eval_time: 63m
+        alertname: RavenRTRSerialStalled
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: RavenRTRSerialStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: raven
+              instance: localhost:9595
+              cache: rpki1.example.net:3323
+            exp_annotations:
+              summary: "RTR cache rpki1.example.net:3323 serial has not changed for over 1h on localhost:9595"
+              description: "The RTR serial from cache rpki1.example.net:3323 (RAVEN localhost:9595) has not advanced for more than an hour. The 1h threshold suits public RPKI data, where serials normally change every few minutes; raise it for a cache serving a small or private data set that rarely changes."
+
+  - name: RavenRTRSerialStalled does not fire after a serial change at 50 minutes
+    interval: 1m
+    input_series:
+      # Changes at t=0, then at t=50m (3000s); at 100m the last change is
+      # 50 minutes old.
+      - series: 'raven_rtr_last_serial_change_seconds{job="raven", instance="localhost:9595", cache="rpki1.example.net:3323"}'
+        values: '0x49 3000x60'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: RavenRTRSerialStalled
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: RavenRTRSerialStalled
+        exp_alerts: []
+
+  # ----------------------------------------------------------- RavenRTRStale
+  - name: RavenRTRStale fires on either cache_state series
+    interval: 1m
+    input_series:
+      - series: 'raven_rtr_stale{job="raven", instance="localhost:9595", cache="rpki1.example.net:3323", cache_state="connected"}'
+        values: '0x5 1x20'
+      - series: 'raven_rtr_stale{job="raven", instance="localhost:9595", cache="rpki1.example.net:3323", cache_state="disconnected"}'
+        values: '0x25'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: RavenRTRStale
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: RavenRTRStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: raven
+              instance: localhost:9595
+              cache: rpki1.example.net:3323
+            exp_annotations:
+              summary: "RTR data from cache rpki1.example.net:3323 is stale on localhost:9595"
+              description: "The VRP/ASPA data from cache rpki1.example.net:3323 (RAVEN localhost:9595) has gone unchanged for longer than its staleness threshold. The cache_state label of raven_rtr_stale tells a connected cache serving frozen data from an unreachable one."
+
+  - name: RavenRTRStale does not fire while the data is fresh
+    interval: 1m
+    input_series:
+      - series: 'raven_rtr_stale{job="raven", instance="localhost:9595", cache="rpki1.example.net:3323", cache_state="connected"}'
+        values: '0x25'
+      - series: 'raven_rtr_stale{job="raven", instance="localhost:9595", cache="rpki1.example.net:3323", cache_state="disconnected"}'
+        values: '0x25'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RavenRTRStale
+        exp_alerts: []
+
+  # ----------------------------------------------------- RavenRTRDataExpired
+  - name: RavenRTRDataExpired fires 1m after expiry
+    interval: 1m
+    input_series:
+      - series: 'raven_rtr_data_expired{job="raven", instance="localhost:9595", cache="rpki1.example.net:3323"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RavenRTRDataExpired
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RavenRTRDataExpired
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: raven
+              instance: localhost:9595
+              cache: rpki1.example.net:3323
+            exp_annotations:
+              summary: "RTR data from cache rpki1.example.net:3323 has expired on localhost:9595"
+              description: "No RTR sync with cache rpki1.example.net:3323 has completed within its Expire Interval on RAVEN localhost:9595. RAVEN still validates with the last data received, which may now be wrong."
+
+  - name: RavenRTRDataExpired does not fire while syncs complete
+    interval: 1m
+    input_series:
+      - series: 'raven_rtr_data_expired{job="raven", instance="localhost:9595", cache="rpki1.example.net:3323"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RavenRTRDataExpired
+        exp_alerts: []
+
+  # ------------------------------------------------------ RavenBMPSessionDown
+  - name: RavenBMPSessionDown fires 2m after a router's session goes to 0
+    interval: 1m
+    input_series:
+      - series: 'raven_bmp_session_state{job="raven", instance="localhost:9595", router="edge1"}'
+        values: '1x5 0x10'
+      - series: 'raven_bmp_session_state{job="raven", instance="localhost:9595", router="edge2"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: RavenBMPSessionDown
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: RavenBMPSessionDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: raven
+              instance: localhost:9595
+              router: edge1
+            exp_annotations:
+              summary: "BMP session from router edge1 is down on localhost:9595"
+              description: "Router edge1 has had no BMP session with RAVEN localhost:9595 for 2 minutes; its routes have been withdrawn from the route table. The series stays at 0 until the router reconnects or RAVEN restarts, so a decommissioned router keeps this alert firing until then."
+
+  - name: RavenBMPSessionDown does not fire for up routers or pre-Initiation address series
+    interval: 1m
+    input_series:
+      - series: 'raven_bmp_session_state{job="raven", instance="localhost:9595", router="edge1"}'
+        values: '1x15'
+      # Sessions that ended before their Initiation message: labelled with
+      # source address and port, never cleared.
+      - series: 'raven_bmp_session_state{job="raven", instance="localhost:9595", router="192.0.2.10:54321"}'
+        values: '0x15'
+      - series: 'raven_bmp_session_state{job="raven", instance="localhost:9595", router="[2001:db8::10]:40001"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RavenBMPSessionDown
+        exp_alerts: []
+
+  # ------------------------------------------------------ RavenBMPIngestStuck
+  - name: RavenBMPIngestStuck fires when the session is up but messages stop
+    interval: 1m
+    input_series:
+      - series: 'raven_bmp_session_state{job="raven", instance="localhost:9595", router="edge1"}'
+        values: '1x45'
+      # Route monitoring stops at t=10m.
+      - series: 'raven_bmp_messages_total{job="raven", instance="localhost:9595", router="edge1", msg_type="route_monitoring"}'
+        values: '100+10x10 200x35'
+      - series: 'raven_bmp_messages_total{job="raven", instance="localhost:9595", router="edge1", msg_type="peer_up"}'
+        values: '4x45'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RavenBMPIngestStuck
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: RavenBMPIngestStuck
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: raven
+              instance: localhost:9595
+              router: edge1
+            exp_annotations:
+              summary: "BMP session from router edge1 is up but nothing is being ingested on localhost:9595"
+              description: "BMP session is up but RAVEN has ingested nothing; the router may be holding data RAVEN isn't reading. Router edge1 on RAVEN localhost:9595 has had no peer up, peer down or route monitoring message counted for 20 minutes."
+
+  - name: RavenBMPIngestStuck fires for an up router with no message counter at all
+    interval: 1m
+    input_series:
+      - series: 'raven_bmp_session_state{job="raven", instance="localhost:9595", router="edge3"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: RavenBMPIngestStuck
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: raven
+              instance: localhost:9595
+              router: edge3
+            exp_annotations:
+              summary: "BMP session from router edge3 is up but nothing is being ingested on localhost:9595"
+              description: "BMP session is up but RAVEN has ingested nothing; the router may be holding data RAVEN isn't reading. Router edge3 on RAVEN localhost:9595 has had no peer up, peer down or route monitoring message counted for 20 minutes."
+
+  - name: RavenBMPIngestStuck does not fire while messages flow or the session is down
+    interval: 1m
+    input_series:
+      - series: 'raven_bmp_session_state{job="raven", instance="localhost:9595", router="edge1"}'
+        values: '1x45'
+      - series: 'raven_bmp_messages_total{job="raven", instance="localhost:9595", router="edge1", msg_type="route_monitoring"}'
+        values: '100+10x45'
+      # Down router with a flat counter: RavenBMPSessionDown's job, not this.
+      - series: 'raven_bmp_session_state{job="raven", instance="localhost:9595", router="edge2"}'
+        values: '0x45'
+      - series: 'raven_bmp_messages_total{job="raven", instance="localhost:9595", router="edge2", msg_type="route_monitoring"}'
+        values: '500x45'
+    alert_rule_test:
+      - eval_time: 31m
+        alertname: RavenBMPIngestStuck
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: RavenBMPIngestStuck
+        exp_alerts: []
+
+  # --------------------------------------------------------- RavenMemoryHigh
+  - name: RavenMemoryHigh fires above 85% of GOMEMLIMIT for 15m
+    interval: 1m
+    input_series:
+      # 15GiB resident, limit 16GiB (85% is 13.6GiB).
+      - series: 'process_resident_memory_bytes{job="raven", instance="localhost:9595"}'
+        values: '16106127360x30'
+      - series: 'go_gc_gomemlimit_bytes{job="raven", instance="localhost:9595"}'
+        values: '17179869184x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RavenMemoryHigh
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: RavenMemoryHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: raven
+              instance: localhost:9595
+            exp_annotations:
+              summary: "RAVEN localhost:9595 resident memory is above 85% of GOMEMLIMIT"
+              description: "RAVEN localhost:9595 has used more than 85% of its GOMEMLIMIT in resident memory for 15 minutes. GOMEMLIMIT is a soft limit: near it the garbage collector runs almost constantly, and past it the host may run out of memory."
+
+  - name: RavenMemoryHigh does not fire below 85% or with GOMEMLIMIT unset
+    interval: 1m
+    input_series:
+      # 12GiB of 16GiB.
+      - series: 'process_resident_memory_bytes{job="raven", instance="localhost:9595"}'
+        values: '12884901888x30'
+      - series: 'go_gc_gomemlimit_bytes{job="raven", instance="localhost:9595"}'
+        values: '17179869184x30'
+      # GOMEMLIMIT unset: math.MaxInt64.
+      - series: 'process_resident_memory_bytes{job="raven", instance="other:9595"}'
+        values: '16106127360x30'
+      - series: 'go_gc_gomemlimit_bytes{job="raven", instance="other:9595"}'
+        values: '9223372036854775807x30'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: RavenMemoryHigh
+        exp_alerts: []
+
+  # ------------------------------------------------------- RavenMemoryGrowth
+  - name: RavenMemoryGrowth fires on steady growth after 6h of uptime, not before
+    interval: 1m
+    input_series:
+      # 1GiB at start, growing 1GiB an hour: 24h ahead it is far past 16GiB
+      # from the first hour on. Started at t=0.
+      - series: 'process_resident_memory_bytes{job="raven", instance="localhost:9595"}'
+        values: '1073741824+17895697x600'
+      - series: 'go_gc_gomemlimit_bytes{job="raven", instance="localhost:9595"}'
+        values: '17179869184x600'
+      - series: 'process_start_time_seconds{job="raven", instance="localhost:9595"}'
+        values: '0x600'
+    alert_rule_test:
+      # Within the first 6h (the post-restart table rebuild): nothing,
+      # though the prediction is over the limit.
+      - eval_time: 2h
+        alertname: RavenMemoryGrowth
+        exp_alerts: []
+      - eval_time: 359m
+        alertname: RavenMemoryGrowth
+        exp_alerts: []
+      # Pending from just after 6h, firing 1h later.
+      - eval_time: 7h
+        alertname: RavenMemoryGrowth
+        exp_alerts: []
+      - eval_time: 7h30m
+        alertname: RavenMemoryGrowth
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: raven
+              instance: localhost:9595
+            exp_annotations:
+              summary: "RAVEN localhost:9595 resident memory is on course to pass GOMEMLIMIT within 24h"
+              description: "At its growth rate over the last 6 hours, the resident memory of RAVEN localhost:9595 will exceed its GOMEMLIMIT within 24 hours. A route table that has finished loading should hold steady; sustained growth points at a leak. Take heap profiles before restarting."
+
+  - name: RavenMemoryGrowth does not fire for flat memory or with GOMEMLIMIT unset
+    interval: 1m
+    input_series:
+      # Flat at 8GiB of 16GiB.
+      - series: 'process_resident_memory_bytes{job="raven", instance="localhost:9595"}'
+        values: '8589934592x600'
+      - series: 'go_gc_gomemlimit_bytes{job="raven", instance="localhost:9595"}'
+        values: '17179869184x600'
+      - series: 'process_start_time_seconds{job="raven", instance="localhost:9595"}'
+        values: '0x600'
+      # Growing, but GOMEMLIMIT unset.
+      - series: 'process_resident_memory_bytes{job="raven", instance="other:9595"}'
+        values: '1073741824+17895697x600'
+      - series: 'go_gc_gomemlimit_bytes{job="raven", instance="other:9595"}'
+        values: '9223372036854775807x600'
+      - series: 'process_start_time_seconds{job="raven", instance="other:9595"}'
+        values: '0x600'
+    alert_rule_test:
+      - eval_time: 9h
+        alertname: RavenMemoryGrowth
+        exp_alerts: []
+
+  # ------------------------------------------------- RavenWatchEventsDropped
+  - name: RavenWatchEventsDropped fires when the drop counter increases
+    interval: 1m
+    input_series:
+      - series: 'raven_watch_events_dropped_total{job="raven", instance="localhost:9595"}'
+        values: '0x5 3x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RavenWatchEventsDropped
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RavenWatchEventsDropped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: raven
+              instance: localhost:9595
+            exp_annotations:
+              summary: "RAVEN localhost:9595 dropped raven watch events"
+              description: "RAVEN localhost:9595 dropped raven watch events in the last 10 minutes because a watcher was not reading fast enough; that watcher missed route state changes. raven_watch_subscribers shows how many watch streams are open."
+
+  - name: RavenWatchEventsDropped does not fire for a flat counter or old drops
+    interval: 1m
+    input_series:
+      # Drops at t=6m only; by 20m they are outside the 10m window.
+      - series: 'raven_watch_events_dropped_total{job="raven", instance="localhost:9595"}'
+        values: '0x5 3x25'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RavenWatchEventsDropped
+        exp_alerts: []

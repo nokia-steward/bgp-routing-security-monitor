@@ -1,0 +1,33 @@
+# Example Prometheus configuration for one RAVEN host, with Prometheus and
+# Alertmanager on the same host. Install as /etc/prometheus/prometheus.yml,
+# next to raven-alerts.yml (rule_files paths are relative to this file).
+#
+#   promtool check config /etc/prometheus/prometheus.yml
+#
+# RAVEN's metrics listener is outputs.prometheus.listen in raven.yaml (default
+# ":9595"); with Prometheus on the same host, bind it to 127.0.0.1:9595.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - raven-alerts.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["localhost:9093"]
+
+scrape_configs:
+  # RavenDown and the memory alerts select job="raven" (up, process_* and
+  # go_gc_* come from every Go exporter): keep this job name, or change it
+  # in those rules too. The raven_* alerts work with any job name.
+  - job_name: raven
+    metrics_path: /metrics   # outputs.prometheus.path in raven.yaml
+    static_configs:
+      - targets: ["localhost:9595"]
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

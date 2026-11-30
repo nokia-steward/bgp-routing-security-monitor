@@ -1,0 +1,62 @@
+# systemd unit for Alertmanager on the RAVEN host, listening on loopback
+# only, with clustering (HA gossip) turned off.
+#
+# Expects the official release binaries in /usr/local/bin (alertmanager,
+# amtool) and deploy/alertmanager/alertmanager.yml in /etc/alertmanager.
+#
+# Install:
+#   sudo useradd --system --no-create-home --shell /usr/sbin/nologin alertmanager
+#   sudo install -m 0644 alertmanager.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now alertmanager
+
+[Unit]
+Description=Alertmanager for RAVEN alerts
+Documentation=https://prometheus.io/docs/alerting/latest/alertmanager/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=alertmanager
+Group=alertmanager
+ExecStartPre=/usr/local/bin/amtool check-config /etc/alertmanager/alertmanager.yml
+# An empty --cluster.listen-address turns off the gossip listener, which
+# otherwise binds 0.0.0.0:9094.
+ExecStart=/usr/local/bin/alertmanager \
+  --config.file=/etc/alertmanager/alertmanager.yml \
+  --storage.path=/var/lib/alertmanager \
+  --web.listen-address=127.0.0.1:9093 \
+  --cluster.listen-address=
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+
+StateDirectory=alertmanager
+StateDirectoryMode=0750
+
+UMask=0027
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

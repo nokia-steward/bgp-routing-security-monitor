@@ -64,6 +64,46 @@ jobs:
           COMMIT=${GITHUB_SHA::8}
           ./raven-linux-amd64 version | grep -F "raven ${VERSION}"
           ./raven-linux-amd64 version | grep -F "commit: ${COMMIT}"
+  alerts:
+    name: alerts (promtool ${{ matrix.prometheus.version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # promtool from exact Prometheus releases: the current 3.x and the
+        # 2.53 LTS, since deployments still run 2.x. To upgrade one, take the
+        # version and the linux-amd64 tarball's hash from that release's
+        # sha256sums.txt.
+        prometheus:
+          - version: "3.16.0"
+            sha256: "68727009472a2c02e1ff7f062fd5b3e637285bffc8fc2d340c76fb449d6e0f34"
+          - version: "2.53.5"
+            sha256: "456eb31530484d181e860e329fa0c6628e79eb388fac670cdeb4fa5d57c74ed9"
+    env:
+      PROMETHEUS_VERSION: ${{ matrix.prometheus.version }}
+      PROMETHEUS_SHA256: ${{ matrix.prometheus.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install promtool
+        run: |
+          set -euo pipefail
+          tarball="prometheus-${PROMETHEUS_VERSION}.linux-amd64.tar.gz"
+          base="https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}"
+          dir="${RUNNER_TEMP}/prometheus"
+          mkdir -p "$dir"
+          cd "$dir"
+          curl -fsSL --retry 3 -o "$tarball" "$base/$tarball"
+          curl -fsSL --retry 3 -o sha256sums.txt "$base/sha256sums.txt"
+          # The release's checksums file must list the pinned hash for the
+          # tarball, and the tarball must have it.
+          grep -Fx "${PROMETHEUS_SHA256}  ${tarball}" sha256sums.txt
+          echo "${PROMETHEUS_SHA256}  ${tarball}" | sha256sum -c -
+          tar -xzf "$tarball" "prometheus-${PROMETHEUS_VERSION}.linux-amd64/promtool"
+          echo "$dir/prometheus-${PROMETHEUS_VERSION}.linux-amd64" >> "$GITHUB_PATH"
+      - run: promtool --version
+      # promtool check rules, promtool test rules (and check config on the
+      # example prometheus.yml); fails rather than skips without promtool.
+      - run: make alerts REQUIRE_PROMTOOL=1
   proto-check:
     runs-on: ubuntu-latest
     steps:

@@ -1,0 +1,61 @@
+# systemd unit for Prometheus on the RAVEN host, listening on loopback only.
+#
+# Expects the official release binaries in /usr/local/bin (prometheus,
+# promtool) and the config from deploy/prometheus/ in /etc/prometheus.
+#
+# Install:
+#   sudo useradd --system --no-create-home --shell /usr/sbin/nologin prometheus
+#   sudo install -m 0644 prometheus.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now prometheus
+
+[Unit]
+Description=Prometheus monitoring for RAVEN
+Documentation=https://prometheus.io/docs/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=prometheus
+Group=prometheus
+ExecStartPre=/usr/local/bin/promtool check config /etc/prometheus/prometheus.yml
+ExecStart=/usr/local/bin/prometheus \
+  --config.file=/etc/prometheus/prometheus.yml \
+  --storage.tsdb.path=/var/lib/prometheus \
+  --storage.tsdb.retention.time=30d \
+  --web.listen-address=127.0.0.1:9090
+# SIGHUP reloads the config and rules.
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=120s
+
+StateDirectory=prometheus
+StateDirectoryMode=0750
+
+UMask=0027
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

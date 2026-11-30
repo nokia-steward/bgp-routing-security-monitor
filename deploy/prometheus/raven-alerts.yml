@@ -1,0 +1,143 @@
+# Prometheus alerting rules for RAVEN (raven serve).
+#
+# Job label: the raven_* selectors match any scrape job, since those names
+# are RAVEN's alone. up, process_* and go_gc_* are exported by every Go
+# exporter (node-exporter, gnmic, Prometheus itself), so RavenDown and the
+# two memory alerts select job="raven": if your scrape job for RAVEN has
+# another name, change job="raven" in those three rules (and in the tests).
+# Aggregations and joins keep job and instance, so two RAVEN instances, or
+# one scraped by two jobs, stay apart.
+#
+# Tested with promtool 2.53 and 3.x: raven-alerts_test.yml next to this file
+# (make alerts).
+# deploy/README.md explains each alert and what to do first.
+#
+# Notes on the metrics these rules rely on (client_golang v1.23.2):
+#   - raven_rtr_session_state and raven_bmp_session_state are 1 (up) or 0
+#     (down). RAVEN never deletes a series: after a session ends its series
+#     stays at 0 until RAVEN restarts. A series is created only when a
+#     session first comes up, so an RTR cache that has never connected
+#     since RAVEN started has no raven_rtr_session_state series; it does
+#     have raven_rtr_data_expired (set to 0 when its client starts), which
+#     RavenRTRSessionDown uses to catch it.
+#   - A BMP session that ends before its Initiation message leaves a
+#     raven_bmp_session_state series at 0 whose router label is the
+#     session's source address and port (e.g. 192.0.2.10:54321), not a
+#     sysName. It never clears, so the BMP alerts ignore router labels of
+#     that shape.
+#   - go_gc_gomemlimit_bytes and process_* come from the default registry's
+#     Go and process collectors (process_* on Linux only). With GOMEMLIMIT
+#     unset, go_gc_gomemlimit_bytes is math.MaxInt64 (about 9.22e18); the
+#     memory alerts require it below 9e18, i.e. a limit actually set. (No
+#     real RSS reaches 9e18 anyway; the filter states the intent and keeps
+#     the alerts from comparing against a meaningless limit.)
+groups:
+  - name: raven
+    rules:
+      - alert: RavenDown
+        expr: up{job="raven"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "RAVEN {{ $labels.instance }} is down"
+          description: "Prometheus has failed to scrape RAVEN at {{ $labels.instance }} for 2 minutes: the process is down, restarting, or its metrics listener is unreachable. No BMP or RTR alert can fire while it is down."
+
+      - alert: RavenRTRSessionDown
+        # First branch: a session that was up and went down (its series
+        # stays at 0). Second branch: a configured cache that has not
+        # connected once since RAVEN started (no session series at all).
+        expr: |
+          raven_rtr_session_state == 0
+          or
+          (raven_rtr_data_expired unless on (job, instance, cache) raven_rtr_session_state)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "RTR session to cache {{ $labels.cache }} is down on {{ $labels.instance }}"
+          description: "RAVEN {{ $labels.instance }} has had no RTR session with cache {{ $labels.cache }} for 5 minutes (or has not connected to it since starting). Validation goes on with the last data received from it until that data expires."
+
+      - alert: RavenRTRSerialStalled
+        expr: time() - raven_rtr_last_serial_change_seconds > 3600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "RTR cache {{ $labels.cache }} serial has not changed for over 1h on {{ $labels.instance }}"
+          description: "The RTR serial from cache {{ $labels.cache }} (RAVEN {{ $labels.instance }}) has not advanced for more than an hour. The 1h threshold suits public RPKI data, where serials normally change every few minutes; raise it for a cache serving a small or private data set that rarely changes."
+
+      - alert: RavenRTRStale
+        expr: max by (job, instance, cache) (raven_rtr_stale) == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "RTR data from cache {{ $labels.cache }} is stale on {{ $labels.instance }}"
+          description: "The VRP/ASPA data from cache {{ $labels.cache }} (RAVEN {{ $labels.instance }}) has gone unchanged for longer than its staleness threshold. The cache_state label of raven_rtr_stale tells a connected cache serving frozen data from an unreachable one."
+
+      - alert: RavenRTRDataExpired
+        expr: raven_rtr_data_expired == 1
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "RTR data from cache {{ $labels.cache }} has expired on {{ $labels.instance }}"
+          description: "No RTR sync with cache {{ $labels.cache }} has completed within its Expire Interval on RAVEN {{ $labels.instance }}. RAVEN still validates with the last data received, which may now be wrong."
+
+      - alert: RavenBMPSessionDown
+        expr: raven_bmp_session_state{router!~"(\\[[0-9A-Fa-f:.]+\\]|[0-9.]+):[0-9]+"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "BMP session from router {{ $labels.router }} is down on {{ $labels.instance }}"
+          description: "Router {{ $labels.router }} has had no BMP session with RAVEN {{ $labels.instance }} for 2 minutes; its routes have been withdrawn from the route table. The series stays at 0 until the router reconnects or RAVEN restarts, so a decommissioned router keeps this alert firing until then."
+
+      - alert: RavenBMPIngestStuck
+        # Up, and no BMP message (peer up/down, route monitoring) counted for
+        # the router over 15m, including a router with no counter yet.
+        expr: |
+          raven_bmp_session_state{router!~"(\\[[0-9A-Fa-f:.]+\\]|[0-9.]+):[0-9]+"} == 1
+          unless on (job, instance, router)
+          (sum by (job, instance, router) (increase(raven_bmp_messages_total[15m])) > 0)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "BMP session from router {{ $labels.router }} is up but nothing is being ingested on {{ $labels.instance }}"
+          description: "BMP session is up but RAVEN has ingested nothing; the router may be holding data RAVEN isn't reading. Router {{ $labels.router }} on RAVEN {{ $labels.instance }} has had no peer up, peer down or route monitoring message counted for 20 minutes."
+
+      - alert: RavenMemoryHigh
+        expr: |
+          process_resident_memory_bytes{job="raven"}
+            > 0.85 * (go_gc_gomemlimit_bytes{job="raven"} < 9e18)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "RAVEN {{ $labels.instance }} resident memory is above 85% of GOMEMLIMIT"
+          description: "RAVEN {{ $labels.instance }} has used more than 85% of its GOMEMLIMIT in resident memory for 15 minutes. GOMEMLIMIT is a soft limit: near it the garbage collector runs almost constantly, and past it the host may run out of memory."
+
+      - alert: RavenMemoryGrowth
+        # Only after 6h of uptime: the route table is rebuilt from the
+        # routers' dumps after every restart, and that growth must not fire.
+        expr: |
+          predict_linear(process_resident_memory_bytes{job="raven"}[6h], 86400)
+            > (go_gc_gomemlimit_bytes{job="raven"} < 9e18)
+          and on (job, instance)
+          (time() - process_start_time_seconds{job="raven"} > 21600)
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "RAVEN {{ $labels.instance }} resident memory is on course to pass GOMEMLIMIT within 24h"
+          description: "At its growth rate over the last 6 hours, the resident memory of RAVEN {{ $labels.instance }} will exceed its GOMEMLIMIT within 24 hours. A route table that has finished loading should hold steady; sustained growth points at a leak. Take heap profiles before restarting."
+
+      - alert: RavenWatchEventsDropped
+        expr: increase(raven_watch_events_dropped_total[10m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "RAVEN {{ $labels.instance }} dropped raven watch events"
+          description: "RAVEN {{ $labels.instance }} dropped raven watch events in the last 10 minutes because a watcher was not reading fast enough; that watcher missed route state changes. raven_watch_subscribers shows how many watch streams are open."
