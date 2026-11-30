@@ -1,7 +1,8 @@
 name: Release
 
 # On every v* tag: builds raven for Linux and macOS, amd64 and arm64, with the
-# Makefile's ldflags (version from the tag), writes SHA256SUMS, and publishes
+# Makefile's ldflags (version from the tag), packs deploy/ as
+# raven-deploy-<tag>.tar.gz, writes SHA256SUMS, and publishes
 # a GitHub Release with the tag's CHANGELOG.md section as its notes. A tag
 # with a "-" (v0.5.0-rc.1) is a pre-release, and takes the section of the
 # release it precedes when it has none of its own. Re-running the workflow
@@ -63,6 +64,12 @@ jobs:
           done
           ./dist/raven-linux-amd64 version | grep -Fx "raven ${TAG}"
           ./dist/raven-linux-amd64 version | grep -F "commit: ${commit}"
+          # The deployment files (systemd units, Prometheus alert rules,
+          # Alertmanager config; see deploy/README.md), as one archive.
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mode=u+rw,go+r-w \
+            --mtime="@$(git log -1 --format=%ct)" \
+            -czf "dist/raven-deploy-${TAG}.tar.gz" --transform "s,^deploy,raven-deploy-${TAG}," deploy
+          tar -tzf "dist/raven-deploy-${TAG}.tar.gz" | grep -Fx "raven-deploy-${TAG}/prometheus/raven-alerts.yml"
           (cd dist && sha256sum raven-* > SHA256SUMS && cat SHA256SUMS)
 
       - name: Publish the GitHub Release

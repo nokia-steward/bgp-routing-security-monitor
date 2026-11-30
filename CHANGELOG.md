@@ -5,6 +5,7 @@ All notable changes to RAVEN are recorded here.
 ## Unreleased
 
 ### Added
+- `deploy/` holds the files for running RAVEN under systemd with alerting: `raven.service` with `GOMEMLIMIT` and `GODEBUG=disablethp=1` drop-ins, loopback-only `prometheus.service` and `alertmanager.service`, an example `prometheus.yml` and `alertmanager.yml`, and Prometheus alert rules (`raven-alerts.yml`) for RAVEN down, RTR sessions down, stalled, stale and expired, BMP sessions down or up with nothing ingested, memory near or growing towards `GOMEMLIMIT`, and dropped watch events. The rules have promtool unit tests, run by `make alerts` (skipped without promtool) and by a CI job with promtool from two pinned, checksum-verified Prometheus releases (3.16.0 and 2.53.5 LTS). The `raven_*` selectors match any scrape job; RavenDown and the memory alerts select `job="raven"`, since `up`, `process_*` and `go_gc_*` come from every Go exporter. Releases attach `deploy/` as `raven-deploy-<tag>.tar.gz`. `deploy/README.md` says what to do first for each alert.
 - `raven rtr dump` writes the VRPs and ASPAs that an RTR cache serves at its first complete sync as JSON, in the layout of Routinator's `json` output, sorted and without duplicates, so that two caches compare with a plain diff. The metadata has the cache, the session ID, the serial, the RTR version, the time and the `data_fingerprint` of the monitor's telemetry; below RTR version 2 the `aspas` list is left out and the metadata says that ASPAs were unavailable.
 
 ### Changed
