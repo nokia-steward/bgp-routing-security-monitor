@@ -25,11 +25,14 @@ func heartbeatFrame(dropped uint64) string {
 
 // scriptedWatch is a fake daemon: connect n (from 0) gets the header, if
 // any, then script(n)'s frames, then stays open and silent until the
-// client hangs up (hold) or ends the stream.
+// client hangs up (hold) or ends the stream. With hold, the first ends
+// connects still end the stream after their frames, so a test can script
+// exactly ends reconnects and then have the last connect stay open.
 type scriptedWatch struct {
 	header string // the heartbeat interval header; "" for none
 	script func(n int) []string
 	hold   bool
+	ends   int
 
 	mu      sync.Mutex
 	queries []string
@@ -49,7 +52,7 @@ func (sw *scriptedWatch) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, f)
 		w.(http.Flusher).Flush()
 	}
-	if sw.hold {
+	if sw.hold && n >= sw.ends {
 		<-r.Context().Done()
 	}
 }
@@ -137,9 +140,12 @@ func TestWatchWithoutHeartbeatHeaderIsNotTimedOut(t *testing.T) {
 // Heartbeats are not printed; each rise in their drop count is reported
 // once on stderr, by how much it rose. The count starts again from 0 on
 // each connection.
+//
+// The first connect ends after its frames and the second stays open, so
+// there is exactly one reconnect however slowly the test is scheduled.
 func TestWatchReportsServerDrops(t *testing.T) {
 	fastBackoff(t)
-	sw := &scriptedWatch{header: "60", script: func(n int) []string {
+	sw := &scriptedWatch{header: "60", hold: true, ends: 1, script: func(n int) []string {
 		if n == 0 {
 			return []string{heartbeatFrame(0), testEvent, heartbeatFrame(3), heartbeatFrame(3), testEvent, heartbeatFrame(10)}
 		}
@@ -147,12 +153,24 @@ func TestWatchReportsServerDrops(t *testing.T) {
 	}}
 	addr := startScripted(t, sw)
 	w := startWatch(t, addr)
-	waitFor(t, "two connections' events", func() bool { return countLines(w.stdout.String(), "1.1.1.0/24") >= 3 })
-	w.stderrHas(t, "2 events dropped")
+	// The second connect's event comes after its heartbeat, so once it is
+	// on stdout every drop line either connect will cause has been written.
+	waitFor(t, "both connections' events", func() bool { return countLines(w.stdout.String(), "1.1.1.0/24") >= 3 })
 	w.cancel()
-	w.wait(t, 2*time.Second)
+	if err := w.wait(t, 2*time.Second); err != nil {
+		t.Errorf("watch: %v, want nil on cancel", err)
+	}
 
+	if n := sw.connects(); n != 2 {
+		t.Errorf("%d connects, want 2 (one reconnect)", n)
+	}
 	stderr := w.stderr.String()
+	if countLines(stderr, "stream ended") != 1 || countLines(stderr, "reconnected to "+addr) != 1 {
+		t.Errorf("stderr, want one stream ended and one reconnected line:\n%s", stderr)
+	}
+	if n := countLines(w.stdout.String(), "1.1.1.0/24"); n != 3 {
+		t.Errorf("%d events on stdout, want 3:\n%s", n, w.stdout.String())
+	}
 	var drops []string
 	for _, l := range strings.Split(stderr, "\n") {
 		if strings.Contains(l, "dropped") {
