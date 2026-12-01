@@ -207,7 +207,7 @@ VTYSH" > /dev/null 2>&1 || true
   step "Waiting for Routinator RTR to be ready..."
   ROUTINATOR_READY=0
   for i in $(seq 1 24); do
-    RESULT=$(curl -s "http://localhost:8323/api/v1/validity/65000/100.64.0.0/24" 2>/dev/null)
+    RESULT=$(curl -s "http://localhost:8323/api/v1/validity/65000/100.64.0.0/24" 2>/dev/null || true)
     if echo "$RESULT" | grep -q '"state"'; then
       ok "Routinator RTR ready"
       ROUTINATOR_READY=1
@@ -407,7 +407,10 @@ PROMEOF
 import json,sys
 sources=json.load(sys.stdin)
 print(next(s['uid'] for s in sources if s['type']=='prometheus'))
-")
+" 2>/dev/null || true)
+  # Grafana not answering yet, or no Prometheus datasource: under set -e the
+  # failed substitution used to end setup here, after RAVEN had started.
+  [ -n "$PROM_UID" ] || warn "Could not read the Prometheus datasource UID from Grafana — the dashboard import may fail."
 
   # ── Import dashboard ──
   step "Importing Grafana dashboard..."
@@ -552,13 +555,18 @@ address-family ipv4 unicast
 no network 192.0.2.0/24
 exit-address-family
 end
-VTYSH" > /dev/null 2>&1
+VTYSH" > /dev/null 2>&1 || warn "Internet router withdrawal reported an error (already withdrawn?) — continuing."
+  # setup normally removes this entry already, so the removal may fail with
+  # "can't find" — tolerate that on its own, so it can't skip the soft clears.
   sudo docker exec clab-raven-demo-upstream vtysh \
     -c "configure terminal" \
     -c "no ip prefix-list EDGE-HIJACK-PREFIX permit 10.10.0.0/24" \
-    -c "do clear ip bgp 10.0.0.2 soft out" \
-    -c "do clear ip bgp 10.0.1.1 soft out" \
-    -c "end"
+    -c "end" > /dev/null 2>&1 || true
+  # The soft clears must succeed: they re-send upstream's routes to edge
+  # (10.0.0.2) and internet (10.0.1.1).
+  sudo docker exec clab-raven-demo-upstream vtysh \
+    -c "clear ip bgp 10.0.0.2 soft out" \
+    -c "clear ip bgp 10.0.1.1 soft out"
   sleep 4
   step "Route table after withdrawal:"
   $RAVEN_BIN --address $RAVEN_ADDR routes | grep "192.0.2" || echo "  (withdrawn — correct)"
@@ -591,7 +599,7 @@ address-family ipv6 unicast
 no network 2001:db8:2121::/48
 exit-address-family
 end
-VTYSH" > /dev/null 2>&1
+VTYSH" > /dev/null 2>&1 || warn "Attacker withdrawal reported an error (already withdrawn?) — continuing."
   echo "Withdrawn."
   ;;
 
