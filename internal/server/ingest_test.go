@@ -42,9 +42,10 @@ func gaugeValue(t *testing.T, name string, labels map[string]string) float64 {
 	return 0
 }
 
+// newTestServer is a Server with ROV on, as validation.rov defaults to.
 func newTestServer(t *testing.T) *Server {
 	t.Helper()
-	s, err := New(&config.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s, err := New(&config.Config{Validation: config.ValidationConfig{ROV: true}}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -104,13 +105,21 @@ func TestPeerDownRemovesPeerRoutes(t *testing.T) {
 	down := netip.MustParseAddr("192.0.2.1")
 	other := netip.MustParseAddr("192.0.2.2")
 
+	// Ingest validates every route, so the postures come from VRPs: every
+	// fourth prefix has a VRP for another AS (origin-invalid), the others
+	// one for their origin (origin-only: no ASPA data).
 	const n = 40
 	for i := 0; i < n; i++ {
-		posture := types.PostureOriginOnly
+		r := testRoute(down, i, "")
+		asn := r.ASPath[len(r.ASPath)-1]
 		if i%4 == 0 {
-			posture = types.PostureOriginInvalid
+			asn = 1
 		}
-		s.ingestCh <- types.IngestEvent{Route: testRoute(down, i, posture)}
+		s.vrpStore.AddVRP(types.VRP{Prefix: r.Prefix, ASN: asn, MaxLength: 24})
+	}
+	s.vrpStore.RebuildIndex()
+	for i := 0; i < n; i++ {
+		s.ingestCh <- types.IngestEvent{Route: testRoute(down, i, "")}
 	}
 	s.ingestCh <- types.IngestEvent{Route: testRoute(other, 0, types.PostureOriginInvalid)} // shares 10.2.0.0/24
 	drain(t, s)

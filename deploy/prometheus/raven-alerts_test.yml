@@ -468,3 +468,41 @@ tests:
       - eval_time: 20m
         alertname: RavenWatchEventsDropped
         exp_alerts: []
+
+  # ------------------------------------------------------ RavenEventsDropped
+  # No job selector: raven_events_dropped_total is RAVEN's own metric, so a
+  # scrape job with another name still alerts.
+  - name: RavenEventsDropped fires when the drop counter increases, any job
+    interval: 1m
+    input_series:
+      - series: 'raven_events_dropped_total{job="raven-pe", instance="localhost:9595", reason="queue_full"}'
+        values: '0x5 1x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RavenEventsDropped
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RavenEventsDropped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: raven-pe
+              instance: localhost:9595
+              reason: queue_full
+            exp_annotations:
+              summary: "RAVEN localhost:9595 dropped events that event rules act on"
+              description: "RAVEN localhost:9595 dropped events in the last 10 minutes (reason queue_full) that matched an event rule with an action: those webhooks, log lines or FlowSpec rules did not run, and a must-fire alert may have been missed. Check the rules' targets (webhook endpoints, GoBGP) for slowness and RAVEN's log for \"event channel full\"."
+
+  - name: RavenEventsDropped does not fire for a flat counter or old drops
+    interval: 1m
+    input_series:
+      # Never dropped: the series RAVEN pre-creates at 0.
+      - series: 'raven_events_dropped_total{job="raven", instance="localhost:9595", reason="queue_full"}'
+        values: '0x30'
+      # Drops at t=6m only; by 20m they are outside the 10m window.
+      - series: 'raven_events_dropped_total{job="raven", instance="localhost:9596", reason="queue_full"}'
+        values: '0x5 4x25'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RavenEventsDropped
+        exp_alerts: []

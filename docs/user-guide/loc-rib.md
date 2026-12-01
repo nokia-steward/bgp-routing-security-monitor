@@ -91,7 +91,7 @@ validation:
 
 A route with an empty AS_PATH, or one holding only the router's own AS, is not verified: its ASPA state is `Unknown`, with the reason `not ASPA-verified: empty AS_PATH; the route is locally originated or iBGP-learned without an AS_PATH`.
 
-Every route's ASPA state is also `Unknown` while RAVEN has no ASPA data, until an RTR cache syncs at protocol version 2 (reason `no ASPA data (no RTR v2 session)`), and always with `validation.aspa: false` (reason `ASPA disabled`). See [ASPA without ASPA data](../architecture/validation-engine.md#aspa-without-aspa-data).
+Every route's ASPA state is also `Unknown` while RAVEN has no ASPA data, until an RTR cache syncs at protocol version 2 (reason `no ASPA data (no RTR v2 session)`), and is `NotEvaluated` with `validation.aspa: false` (reason `ASPA disabled`), which posture counts as `Unknown`. See [ASPA without ASPA data](../architecture/validation-engine.md#aspa-without-aspa-data).
 
 ## Router configuration
 

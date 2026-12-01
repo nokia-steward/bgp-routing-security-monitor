@@ -116,6 +116,40 @@ check_stale_raven() {
   fi
 }
 
+# ── config pre-flight ───────────────────────────────────────────────────────
+# raven serve refuses a config with an unknown key (or an invalid value) at
+# startup. Check the config before anything is started, so a stale key fails
+# here with its line number rather than as a daemon that exits during setup.
+# A raven binary older than 'raven config check' skips the check.
+check_raven_config() {
+  if ! "$RAVEN_BIN" config check --help >/dev/null 2>&1; then
+    warn "SKIP  config check: $RAVEN_BIN has no 'config check' (rebuild with 'make build')"
+    return 0
+  fi
+  if "$RAVEN_BIN" config check --config "$1"; then
+    ok "PASS  raven config check $1"
+    return 0
+  fi
+  alert "raven serve would not start on $1 (see above). Fix it and re-run."
+  return 1
+}
+
+# global_base_view prints config $1 with external.ripestat.enabled switched
+# from false to true: the part of ../raven.global.yaml copied from the base
+# config. A base without an external: section is printed unchanged. It
+# fails (status 3) when the base has an external: section but no
+# "ripestat: enabled: false" to switch on.
+global_base_view() {
+  awk '
+    /^[^ \t#]/ { top = $0; sub(/:.*/, "", top); inner = "" }
+    top == "external" { has_external = 1 }
+    top == "external" && /^  [^ \t#]/ { inner = $0; sub(/^  /, "", inner); sub(/:.*/, "", inner) }
+    top == "external" && inner == "ripestat" && /^    enabled:[ \t]*false/ { sub(/false/, "true"); flipped = 1 }
+    { print }
+    END { if (has_external && !flipped) exit 3 }
+  ' "$1"
+}
+
 # ── get the WSL host IP that Docker containers can reach ─────────────────────
 # ─────────────────────────────────────────────────────────────────────────────
 CMD="${1:-help}"
@@ -125,6 +159,13 @@ case "$CMD" in
 # ── SETUP ────────────────────────────────────────────────────────────────────
 setup)
   header "RAVEN Demo Setup"
+
+  if [ -f "../raven.local.yaml" ]; then
+    RAVEN_CONFIG="../raven.local.yaml"
+  else
+    RAVEN_CONFIG="../raven.yaml"
+  fi
+  check_raven_config "$RAVEN_CONFIG" || exit 1
 
   if ! curl -s http://localhost:8323/api/v1/status | grep -q vrps; then
     warn "Routinator is not ready. Routes will not be annotated until sync completes."
@@ -226,11 +267,6 @@ VTYSH" > /dev/null 2>&1 || true
   pkill -f "raven serve" 2>/dev/null || true
   sleep 2
   check_stale_raven
-  if [ -f "../raven.local.yaml" ]; then
-    RAVEN_CONFIG="../raven.local.yaml"
-  else
-    RAVEN_CONFIG="../raven.yaml"
-  fi
   echo "Using config: $RAVEN_CONFIG"
   $RAVEN_BIN serve --config $RAVEN_CONFIG > /tmp/raven.log 2>&1 &
   RAVEN_PID=$!
@@ -1632,7 +1668,16 @@ global-setup)
       exit 1
     fi
     step "Creating $GLOBAL_CONFIG from $GLOBAL_BASE..."
-    cp "$GLOBAL_BASE" "$GLOBAL_CONFIG"
+    # A base with an external: section (raven.yaml has one, RIPEstat off)
+    # gets RIPEstat switched on in the copy: appending a second external:
+    # section would be a duplicate key, which raven serve cannot parse.
+    if ! global_base_view "$GLOBAL_BASE" > "$GLOBAL_CONFIG"; then
+      rm -f "$GLOBAL_CONFIG"
+      alert "$GLOBAL_BASE has an external: section without 'ripestat: enabled: false' to switch on."
+      echo "  Create $GLOBAL_CONFIG by hand: copy $GLOBAL_BASE, set external.ripestat.enabled"
+      echo "  to true and add the global-correlate rule to events.rules."
+      exit 1
+    fi
     GLOBAL_CREATED=1
     if [ -n "$(tail -c1 "$GLOBAL_CONFIG")" ]; then
       echo "" >> "$GLOBAL_CONFIG"
@@ -1652,6 +1697,9 @@ global-setup)
           url: "http://localhost:9999"
           max_attempts: 2
           timeout: 3s
+YAML
+    if ! grep -q '^external:' "$GLOBAL_BASE"; then
+      cat >> "$GLOBAL_CONFIG" << 'YAML'
 
 external:
   ripestat:
@@ -1661,6 +1709,7 @@ external:
     cache-ttl: 60s
     rate-limit-per-min: 10
 YAML
+    fi
     ok "Created $GLOBAL_CONFIG"
     echo ""
   fi
@@ -1670,13 +1719,22 @@ YAML
   GLOBAL_CHECK_OK=1
 
   # Byte count, not line count: the base config may not end in a newline.
-  BASE_BYTES=$(wc -c < "$GLOBAL_BASE")
-  if head -c "$BASE_BYTES" "$GLOBAL_CONFIG" | cmp -s - "$GLOBAL_BASE"; then
-    ok "PASS  first $BASE_BYTES bytes are identical to $GLOBAL_BASE"
+  # The copy is the base with external.ripestat.enabled switched on, if
+  # the base has that section (global_base_view).
+  GLOBAL_BASE_VIEW=$(mktemp)
+  if global_base_view "$GLOBAL_BASE" > "$GLOBAL_BASE_VIEW"; then
+    BASE_BYTES=$(wc -c < "$GLOBAL_BASE_VIEW")
+    if head -c "$BASE_BYTES" "$GLOBAL_CONFIG" | cmp -s - "$GLOBAL_BASE_VIEW"; then
+      ok "PASS  first $BASE_BYTES bytes are $GLOBAL_BASE, unchanged but for external.ripestat.enabled"
+    else
+      alert "FAIL  $GLOBAL_CONFIG does not start with an unchanged copy of $GLOBAL_BASE"
+      GLOBAL_CHECK_OK=0
+    fi
   else
-    alert "FAIL  $GLOBAL_CONFIG does not start with an unchanged copy of $GLOBAL_BASE"
+    alert "FAIL  $GLOBAL_BASE has an external: section without 'ripestat: enabled: false'"
     GLOBAL_CHECK_OK=0
   fi
+  rm -f "$GLOBAL_BASE_VIEW"
 
   for marker in "bmp:" "rtr:" "validation:" "outputs:" "logging:" "events:" \
                 "alert-origin-invalid" "alert-route-leak" \
@@ -1691,16 +1749,19 @@ YAML
 
   if python3 -c "import yaml" 2>/dev/null; then
     if python3 - "$GLOBAL_BASE" "$GLOBAL_CONFIG" << 'PY'
-import sys, yaml
+import copy, sys, yaml
 base = yaml.safe_load(open(sys.argv[1]))
 new = yaml.safe_load(open(sys.argv[2]))
 base_rules = [r["name"] for r in base["events"]["rules"]]
 new_rules = [r["name"] for r in new["events"]["rules"]]
 assert new_rules == base_rules + ["correlate-suspicious-routes"], new_rules
 assert new["external"]["ripestat"]["enabled"] is True
+want = copy.deepcopy(base)
+if "external" in want:
+    want["external"]["ripestat"]["enabled"] = True
 for key in base:
     if key != "events":
-        assert new[key] == base[key], key
+        assert new[key] == want[key], key
 PY
     then
       ok "PASS  YAML parses; existing rules unchanged and in order, new rule appended last"
@@ -1711,6 +1772,10 @@ PY
   else
     warn "SKIP  YAML structure check (python3 yaml module not installed)"
   fi
+
+  # The YAML check above cannot see a duplicate key (PyYAML keeps the
+  # last) or a key raven serve does not know; raven itself can.
+  check_raven_config "$GLOBAL_CONFIG" || GLOBAL_CHECK_OK=0
 
   echo ""
   if [ "$GLOBAL_CHECK_OK" -ne 1 ]; then

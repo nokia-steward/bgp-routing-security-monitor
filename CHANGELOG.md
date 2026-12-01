@@ -4,11 +4,74 @@ All notable changes to RAVEN are recorded here.
 
 ## Unreleased
 
+### Upgrading
+
+What a v0.5.0 user meets on upgrade. Each item is explained in full in
+the entries below.
+
+- `raven serve` no longer starts on a config with a key it does not know: a
+  misspelt key, or one left over from an older release. Run
+  `raven config check --config <file>` against every config before
+  upgrading; it lists each unknown key with its line, and exits non-zero.
+- With `validation.rov: false` or `validation.aspa: false`, the ROV or ASPA
+  state of a route is now `NotEvaluated`. Consumers of `/api/v1/routes`,
+  `/api/v1/watch`, `raven routes --format json`, `raven watch` output,
+  webhook payloads and snapshots that only expect the earlier values must
+  accept it (see Changed).
+- New alert RavenEventsDropped in `deploy/prometheus/raven-alerts.yml`;
+  reload the rules.
+
 ### Added
+- `raven config check` checks a config file the way `raven serve` loads it,
+  without starting the daemon: it prints every unknown key as
+  `file:line:column: path: unknown key`, then the first invalid value, and
+  exits 1 if `raven serve` would not start (or there is no config file),
+  0 with `file: OK` otherwise. `RAVEN_*` environment variables apply, as
+  for `raven serve`. See "Unknown keys and `raven config check`" in the
+  configuration guide.
+- `raven_events_dropped_total{reason}` counts events that matched an event
+  rule with an action but were dropped before the rule ran; the one reason
+  is `queue_full`. Before, a dropped event was only logged. The
+  RavenEventsDropped alert (warning, no job selector) fires when it
+  increases, with promtool tests and an entry in `deploy/README.md`: a
+  dropped event can be a must-fire alert that never went out.
 - `deploy/` holds the files for running RAVEN under systemd with alerting: `raven.service` with `GOMEMLIMIT` and `GODEBUG=disablethp=1` drop-ins, loopback-only `prometheus.service` and `alertmanager.service`, an example `prometheus.yml` and `alertmanager.yml`, and Prometheus alert rules (`raven-alerts.yml`) for RAVEN down, RTR sessions down, stalled, stale and expired, BMP sessions down or up with nothing ingested, memory near or growing towards `GOMEMLIMIT`, and dropped watch events. The rules have promtool unit tests, run by `make alerts` (skipped without promtool) and by a CI job with promtool from two pinned, checksum-verified Prometheus releases (3.16.0 and 2.53.5 LTS). The `raven_*` selectors match any scrape job; RavenDown and the memory alerts select `job="raven"`, since `up`, `process_*` and `go_gc_*` come from every Go exporter. Releases attach `deploy/` as `raven-deploy-<tag>.tar.gz`. `deploy/README.md` says what to do first for each alert.
 - `raven rtr dump` writes the VRPs and ASPAs that an RTR cache serves at its first complete sync as JSON, in the layout of Routinator's `json` output, sorted and without duplicates, so that two caches compare with a plain diff. The metadata has the cache, the session ID, the serial, the RTR version, the time and the `data_fingerprint` of the monitor's telemetry; below RTR version 2 the `aspas` list is left out and the metadata says that ASPAs were unavailable.
 
 ### Changed
+- Unknown config keys are a startup error. `raven serve` (and `raven check
+  global`) used to ignore them, so a typo left a setting at its default or
+  silently disabled an event rule. Now they stop with every unknown key at
+  once, each with its file, line and path:
+  `raven.yaml:9:7: rtr.caches[0].preferance`. Keys still match ignoring
+  case, and the keys under `headers` and `resource_attributes` are
+  free-form. Client commands (`raven routes`, `raven status`, ...) still
+  accept a config with unknown keys. A key that exists but means nothing
+  for its trigger or action type is not reported yet. Environment variables
+  that are not RAVEN keys are not checked.
+- A route's ROV and ASPA state can now be `NotEvaluated`, the new zero
+  value of both: ROV with `validation.rov: false` (`rov_reason`
+  `ROV disabled`), ASPA with `validation.aspa: false` (`aspa_reason`
+  `ASPA disabled`, where the state used to be `Unknown`). It appears in the
+  `rov` and `aspa` fields of `/api/v1/routes`, `/api/v1/watch` and
+  the line-per-event output of `raven watch`, `raven routes` (table, `wide`
+  and `--format json`), webhook payloads (`rov_state`, `aspa_state`) and
+  snapshots. Third-party
+  consumers that parse those fields must accept the new value. With ROV
+  and ASPA both on, nothing changes. A route that was never validated can
+  no longer read as `Valid`: that was the zero value before, and a snapshot
+  state RAVEN does not recognise now reads as `NotEvaluated` too. For
+  posture, ASPA `NotEvaluated` counts as `Unknown` and ROV `NotEvaluated`
+  as `NotFound`, so a route leak with ROV off is `path-suspect`.
+  `raven_aspa_validations_total` has no `NotEvaluated` series: no
+  verification ran.
+- The event engine matches each event against the rules before queueing it,
+  and queues only events that match a rule with an action. A router's
+  initial dump, every route of which is an event, could fill the
+  1,000-event queue and push out the event a rule did act on, such as a
+  default route appearing where it must not. Rules run as before, cooldown
+  included; an event of a stale (snapshot-restored) route still fires
+  nothing.
 - The API server bounds slow and stalled clients
   ([#93](https://github.com/nokia-steward/bgp-routing-security-monitor/issues/93)).
   A client must send its request headers within 10s, and an idle
@@ -45,6 +108,18 @@ All notable changes to RAVEN are recorded here.
   the running process's environment, and the Docker flag.
 
 ### Fixed
+- `validation.rov: false` skipped ASPA as well as ROV, so route leaks went
+  unseen, and routes were left with ROV `Valid` and no posture. And RTR
+  revalidation ran ROV anyway, so after the first RTR update routes had ROV
+  states. Now ROV is off everywhere it is derived (ingest, revalidation, the
+  API's VRP trace, snapshot restore) and ASPA runs.
+- `lab/demo-master.sh global-setup` built `raven.global.yaml` from
+  `raven.yaml` with a second `external:` section, a duplicate key
+  `raven serve` cannot parse, so RAVEN did not restart. It now switches
+  `external.ripestat.enabled` on in the copy when the base config already
+  has the section. `setup` and `global-setup` run `raven config check` on
+  the config before starting RAVEN, so a stale key fails there with its
+  line number.
 - An `/api/v1/routes` answer that fails after it has started now reaches
   the client as a read error (an unexpected EOF), and `raven routes` exits
   non-zero. The failure can be a route that cannot be encoded, a write

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
 )
 
@@ -418,9 +419,87 @@ func envKeys(t reflect.Type, prefix string) []string {
 	return keys
 }
 
-// Load reads the viper-populated config into typed structs and applies defaults.
+// Load reads the viper-populated config into typed structs and applies
+// defaults. A config that sets a key RAVEN does not read is an error, an
+// *UnknownKeysError naming every such key, so that a typo cannot silently
+// turn a setting or an event rule off.
 func Load() (*Config, error) {
-	// Defaults
+	setDefaults()
+
+	keys, file, err := unknownKeysInFile()
+	if err != nil {
+		return nil, err
+	}
+	if len(keys) > 0 {
+		return nil, &UnknownKeysError{File: file, Keys: keys}
+	}
+
+	cfg, err := decode(true)
+	if err != nil {
+		return nil, err
+	}
+	if err := validate(cfg); err != nil {
+		return nil, fmt.Errorf("config validation failed: %w", err)
+	}
+	return cfg, nil
+}
+
+// CheckResult is what Check found wrong with a config.
+type CheckResult struct {
+	File    string       // the config file viper read, "" if none
+	Unknown []UnknownKey // every unknown key, in file order
+	// Err is the first other problem: a value that does not decode or
+	// does not validate. Nil if there is none.
+	Err error
+}
+
+// OK reports whether the config would load.
+func (r CheckResult) OK() bool { return len(r.Unknown) == 0 && r.Err == nil }
+
+// Check reports every problem Load would stop on, without stopping at the
+// unknown keys: it lists them all and still runs the value checks, so one
+// run of `raven config check` shows everything to fix.
+func Check() CheckResult {
+	setDefaults()
+	var r CheckResult
+	keys, file, err := unknownKeysInFile()
+	r.File, r.Unknown = file, keys
+	if err != nil {
+		r.Err = err
+		return r
+	}
+	// With the unknown keys already listed, decode without ErrorUnused so
+	// the value checks still run.
+	cfg, err := decode(len(keys) == 0)
+	if err != nil {
+		r.Err = err
+		return r
+	}
+	if err := validate(cfg); err != nil {
+		r.Err = fmt.Errorf("config validation failed: %w", err)
+	}
+	return r
+}
+
+// decode unmarshals viper's settings into a Config. With errorUnused, a key
+// no field reads is an error: the backstop for configs that were not read
+// from a YAML file, which unknownKeysInFile cannot locate keys in.
+func decode(errorUnused bool) (*Config, error) {
+	var cfg Config
+	// TODO(PR4): unknown means not in the schema at all. TriggerConfig and
+	// ActionConfig carry every type's fields, so a key that exists but
+	// means nothing for its trigger or action type is still accepted; PR4
+	// checks keys per type with the new rule types.
+	if err := viper.Unmarshal(&cfg, func(dc *mapstructure.DecoderConfig) {
+		dc.ErrorUnused = errorUnused
+	}); err != nil {
+		return nil, fmt.Errorf("failed to parse config: %w", err)
+	}
+	return &cfg, nil
+}
+
+// setDefaults registers the default of every key that has one.
+func setDefaults() {
 	viper.SetDefault("outputs.otel.enabled", false)
 	viper.SetDefault("outputs.otel.endpoint", "localhost:4317")
 	viper.SetDefault("outputs.otel.protocol", "grpc")
@@ -452,17 +531,6 @@ func Load() (*Config, error) {
 	viper.SetDefault("external.ripestat.cache-ttl", 60*time.Second)
 	viper.SetDefault("external.ripestat.rate-limit-per-min", 10)
 	viper.SetDefault("debug.pprof.listen", "")
-
-	var cfg Config
-	if err := viper.Unmarshal(&cfg); err != nil {
-		return nil, fmt.Errorf("failed to parse config: %w", err)
-	}
-
-	if err := validate(&cfg); err != nil {
-		return nil, fmt.Errorf("config validation failed: %w", err)
-	}
-
-	return &cfg, nil
 }
 
 func validate(cfg *Config) error {

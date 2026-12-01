@@ -185,6 +185,7 @@ func New(cfg *config.Config, log *slog.Logger) (*Server, error) {
 	}
 	aspaSel := aspa.NewSelector(cfg.Validation.ASPADefaultProcedure, cfg.Validation.ASPAPeers)
 	engine := validation.NewEngine(vrpStore, aspaStore, aspaSel, table, log)
+	engine.SetROVEnabled(cfg.Validation.ROV)
 	// No ASPA verification until an RTR cache syncs at version 2 (see
 	// noteASPASource), or at all if it is disabled.
 	if cfg.Validation.ASPA {
@@ -231,6 +232,7 @@ func New(cfg *config.Config, log *slog.Logger) (*Server, error) {
 	// Existing API server
 	srv.bmpListen.SetAllowedRouters(allowed)
 	srv.apiSrv = api.NewServer(table, srv.bmpListen, vrpStore, log, buildinfo.Version)
+	srv.apiSrv.SetROVExplainer(engine)
 
 	// Phase 2b: what-if + recommender
 	sim := whatif.NewSimulator(table)
@@ -897,10 +899,9 @@ func (s *Server) ingestRoute(r types.Route, session, count uint64) {
 		old = nil
 	}
 
-	// Run ROV validation before inserting
-	if s.cfg.Validation.ROV {
-		s.engine.ValidateRoute(&r)
-	}
+	// Validate before inserting. With validation.rov false the engine
+	// gives ROV NotEvaluated and still runs ASPA.
+	s.engine.ValidateRoute(&r)
 
 	s.table.Insert(&r)
 

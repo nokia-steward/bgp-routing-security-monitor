@@ -141,3 +141,11 @@ groups:
         annotations:
           summary: "RAVEN {{ $labels.instance }} dropped raven watch events"
           description: "RAVEN {{ $labels.instance }} dropped raven watch events in the last 10 minutes because a watcher was not reading fast enough; that watcher missed route state changes. raven_watch_subscribers shows how many watch streams are open."
+
+      - alert: RavenEventsDropped
+        expr: increase(raven_events_dropped_total[10m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "RAVEN {{ $labels.instance }} dropped events that event rules act on"
+          description: "RAVEN {{ $labels.instance }} dropped events in the last 10 minutes (reason {{ $labels.reason }}) that matched an event rule with an action: those webhooks, log lines or FlowSpec rules did not run, and a must-fire alert may have been missed. Check the rules' targets (webhook endpoints, GoBGP) for slowness and RAVEN's log for \"event channel full\"."

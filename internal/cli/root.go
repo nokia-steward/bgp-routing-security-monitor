@@ -72,6 +72,7 @@ func init() {
 	rootCmd.AddCommand(newFlowspecCmd(&addr))
 	rootCmd.AddCommand(checkCmd)
 	rootCmd.AddCommand(newRTRCmd())
+	rootCmd.AddCommand(newConfigCmd())
 }
 
 func initConfig() {

@@ -515,16 +515,22 @@ func (t RIBType) String() string {
 
 // ─── ROV (RFC 6811) ───
 
+// ROVState is a route's ROV outcome. The zero value, ROVNotEvaluated, is a
+// route ROV was not run on (validation.rov is false), so a route that was
+// never validated cannot read as Valid.
 type ROVState uint8
 
 const (
-	ROVValid    ROVState = 0
-	ROVInvalid  ROVState = 1
-	ROVNotFound ROVState = 2
+	ROVNotEvaluated ROVState = 0
+	ROVValid        ROVState = 1
+	ROVInvalid      ROVState = 2
+	ROVNotFound     ROVState = 3
 )
 
 func (s ROVState) String() string {
 	switch s {
+	case ROVNotEvaluated:
+		return "NotEvaluated"
 	case ROVValid:
 		return "Valid"
 	case ROVInvalid:
@@ -613,17 +619,23 @@ type VRP struct {
 
 // ─── ASPA (draft-ietf-sidrops-aspa-verification) ───
 
+// ASPAState is a route's ASPA outcome. The zero value, ASPANotEvaluated,
+// is a route ASPA was not run on (validation.aspa is false), so a route
+// that was never validated cannot read as Valid.
 type ASPAState uint8
 
 const (
-	ASPAValid        ASPAState = 0
-	ASPAInvalid      ASPAState = 1
-	ASPAUnknown      ASPAState = 2
-	ASPAUnverifiable ASPAState = 3
+	ASPANotEvaluated ASPAState = 0
+	ASPAValid        ASPAState = 1
+	ASPAInvalid      ASPAState = 2
+	ASPAUnknown      ASPAState = 3
+	ASPAUnverifiable ASPAState = 4
 )
 
 func (s ASPAState) String() string {
 	switch s {
+	case ASPANotEvaluated:
+		return "NotEvaluated"
 	case ASPAValid:
 		return "Valid"
 	case ASPAInvalid:
@@ -721,7 +733,18 @@ const (
 
 // ComputePosture derives the combined security posture from ROV and ASPA states.
 // This implements the matrix from Architecture doc §2.4.3.
+//
+// A part that was not evaluated counts as no answer: ASPA NotEvaluated as
+// Unknown, and, until the not-evaluated posture arrives (Phase 2 PR3), ROV
+// NotEvaluated as NotFound. So a route leak still shows as path-suspect
+// with ROV switched off.
 func ComputePosture(rov ROVState, aspa ASPAState) SecurityPosture {
+	if rov == ROVNotEvaluated {
+		rov = ROVNotFound // TODO(PR3): posture not-evaluated
+	}
+	if aspa == ASPANotEvaluated {
+		aspa = ASPAUnknown
+	}
 	if rov == ROVInvalid {
 		return PostureOriginInvalid
 	}

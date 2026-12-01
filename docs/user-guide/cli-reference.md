@@ -542,12 +542,12 @@ above, from `raven routes --rib loc-rib --format json`:
 | `next_hop` | The BGP next hop |
 | `communities` | The route's BGP communities (RFC 1997) as `high:low`, for example `65535:666` (BLACKHOLE, RFC 7999). Omitted when it has none |
 | `large_communities` | The route's large communities (RFC 8092) as `global:local1:local2`, for example `6695:1911:172`. Omitted when it has none |
-| `rov` | `Valid`, `Invalid` or `NotFound` |
+| `rov` | `Valid`, `Invalid` or `NotFound`; `NotEvaluated` with `validation.rov: false` (`rov_reason` `ROV disabled`) |
 | `rov_reason` | Why ROV reached its result, naming the VRP that decided it (see [ROV reasons](#rov-reasons)) |
 | `rov_reason_code` | The reason as a code: `valid`, `not_found`, `invalid_length`, `invalid_origin`, `invalid_as0` or `invalid_as_set`. Omitted for a route restored from a snapshot that RAVEN has not revalidated yet |
 | `rov_vrps` | The VRPs covering the route, split as Routinator's validity API splits them: `matched` (the route's origin AS, maxLength at least its prefix length), `unmatched_as` (another AS, AS0 included) and `unmatched_length` (the route's origin AS, maxLength shorter than its prefix). Each entry is `{prefix, asn, max_length}`. Each list shows at most 16 VRPs; a longer one has its full length in `matched_count`, `unmatched_as_count` or `unmatched_length_count`, which are omitted otherwise |
 | `rov_deciding_vrp` | `{prefix, asn, max_length}`: the VRP `rov_reason` names, the `VRP` column of `--format wide`. Omitted for `not_found` |
-| `aspa` | `Valid`, `Invalid`, `Unknown` or `Unverifiable` |
+| `aspa` | `Valid`, `Invalid`, `Unknown` or `Unverifiable`; `NotEvaluated` with `validation.aspa: false` (`aspa_reason` `ASPA disabled`) |
 | `aspa_procedure` | `upstream` or `downstream` |
 | `aspa_procedure_source` | `config-address`, `config-asn` or `default` |
 | `aspa_reason` | Why ASPA reached its result when no hop explains it: the neighbor-AS check failed; or RAVEN did not verify the route because it is an Adj-RIB-Out route, its AS_PATH has confederation segments or is empty, RAVEN has no ASPA data yet (`no ASPA data (no RTR v2 session)`) or ASPA is disabled (`ASPA disabled`). Omitted otherwise |

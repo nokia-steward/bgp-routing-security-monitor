@@ -183,19 +183,28 @@ func parseAddr(s string) (netip.Addr, error) {
 	return netip.ParseAddr(s)
 }
 
+// parseROVState reads a snapshot's ROV state. A state it does not know
+// reads as NotEvaluated, never as Valid: the route is stale and the next
+// revalidation gives it its state.
 func parseROVState(s string) types.ROVState {
 	switch s {
+	case "Valid":
+		return types.ROVValid
 	case "Invalid":
 		return types.ROVInvalid
 	case "NotFound":
 		return types.ROVNotFound
 	default:
-		return types.ROVValid
+		return types.ROVNotEvaluated
 	}
 }
 
+// parseASPAState reads a snapshot's ASPA state; one it does not know reads
+// as NotEvaluated, as in parseROVState.
 func parseASPAState(s string) types.ASPAState {
 	switch s {
+	case "Valid":
+		return types.ASPAValid
 	case "Invalid":
 		return types.ASPAInvalid
 	case "Unknown":
@@ -203,6 +212,6 @@ func parseASPAState(s string) types.ASPAState {
 	case "Unverifiable":
 		return types.ASPAUnverifiable
 	default:
-		return types.ASPAValid
+		return types.ASPANotEvaluated
 	}
 }

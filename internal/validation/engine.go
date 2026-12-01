@@ -26,13 +26,52 @@ type Engine struct {
 	log           *slog.Logger
 
 	// aspaCount holds raven_aspa_validations_total's series, indexed by
-	// procedure, source and state, resolved once so counting allocates nothing.
-	aspaCount [2][3][4]prometheus.Counter
+	// procedure, source and state, resolved once so counting allocates
+	// nothing. The NotEvaluated entries are nil: no verification ran.
+	aspaCount [2][3][5]prometheus.Counter
 
 	// aspaOff, when set, is why ASPA verification is not run: every route
 	// gets ASPA Unknown with this reason (see SetASPAUnavailable). Nil runs
 	// it. Set from the RTR goroutines, read on validation.
 	aspaOff atomic.Pointer[string]
+
+	// rovOff is validation.rov false: ROV is not run, and every route's
+	// ROV state is NotEvaluated. Ingest, revalidation, the API's VRP trace
+	// (ExplainROV) and snapshot restore all read it here.
+	rovOff atomic.Bool
+}
+
+// ROVReasonDisabled is the ROV Reason of a route when validation.rov is false.
+const ROVReasonDisabled = "ROV disabled"
+
+// rovNotEvaluated is the ROV result of every route while ROV is off.
+var rovNotEvaluated = types.ROVResult{State: types.ROVNotEvaluated, Reason: ROVReasonDisabled}
+
+// SetROVEnabled turns ROV on or off (validation.rov). Off, routes get ROV
+// NotEvaluated and ASPA still runs. Safe from any goroutine; raven serve
+// sets it once, before ingest starts.
+func (e *Engine) SetROVEnabled(on bool) { e.rovOff.Store(!on) }
+
+// ROVEnabled reports whether ROV is run.
+func (e *Engine) ROVEnabled() bool { return !e.rovOff.Load() }
+
+// validateROV is route's ROV result: the VRP store's verdict, or
+// NotEvaluated while ROV is off.
+func (e *Engine) validateROV(route *types.Route) types.ROVResult {
+	if e.rovOff.Load() {
+		return rovNotEvaluated
+	}
+	return e.rovAnnotator.Validate(route)
+}
+
+// ExplainROV lists the VRPs covering route, for the API's VRP trace. It
+// reports false, and no explanation, while ROV is off: a route ROV was not
+// run on has no trace.
+func (e *Engine) ExplainROV(route *types.Route) (rov.Explanation, bool) {
+	if e.rovOff.Load() {
+		return rov.Explanation{}, false
+	}
+	return e.rovAnnotator.Explain(route), true
 }
 
 // Reasons ASPA verification is not run (ASPAResult.Reason).
@@ -80,6 +119,9 @@ func NewEngine(vrpStore *store.VRPStore, aspaStore *store.ASPAStore, sel *aspa.S
 	for p := range e.aspaCount {
 		for src := range e.aspaCount[p] {
 			for st := range e.aspaCount[p][src] {
+				if types.ASPAState(st) == types.ASPANotEvaluated {
+					continue // no verification ran: never counted
+				}
 				e.aspaCount[p][src][st] = metrics.ASPAValidationsTotal.WithLabelValues(
 					types.ASPAProcedure(p).String(),
 					types.ASPAProcedureSource(src).String(),
@@ -104,7 +146,7 @@ const aspaNotVerifiedOutbound = "not ASPA-verified: Adj-RIB-Out (outbound) route
 // changing it.
 func (e *Engine) annotate(route *types.Route) (types.ROVResult, types.ASPAResult, types.SecurityPosture) {
 	// ROV
-	rovRes := e.rovAnnotator.Validate(route)
+	rovRes := e.validateROV(route)
 	if route.RIBType.IsAdjRIBOut() {
 		// An Adj-RIB-Out route is one the router sends, not one it
 		// received. ASPA verification (upstream or downstream) is defined
@@ -116,9 +158,14 @@ func (e *Engine) annotate(route *types.Route) (types.ROVResult, types.ASPAResult
 	}
 	if why := e.ASPAUnavailable(); why != "" {
 		// Nothing to verify against: Unknown, as for a path no ASPA
-		// covers, rather than Valid paths of one AS. Not counted in
+		// covers, rather than Valid paths of one AS; NotEvaluated when
+		// ASPA is switched off. Not counted in
 		// raven_aspa_validations_total: no verification ran.
-		a := types.ASPAResult{State: types.ASPAUnknown, Reason: why}
+		st := types.ASPAUnknown
+		if why == ASPAReasonDisabled {
+			st = types.ASPANotEvaluated
+		}
+		a := types.ASPAResult{State: st, Reason: why}
 		return rovRes, a, types.ComputePosture(rovRes.State, a.State)
 	}
 	// ASPA, with the procedure for the peer the route was learned from
@@ -129,7 +176,7 @@ func (e *Engine) annotate(route *types.Route) (types.ROVResult, types.ASPAResult
 		sel := e.aspaSelector.Select(route.PeerAddr, route.PeerASN)
 		a = e.aspaAnnotator.ValidateSelection(route, sel)
 	}
-	if int(a.Procedure) < 2 && int(a.ProcedureSource) < 3 && int(a.State) < 4 {
+	if int(a.Procedure) < 2 && int(a.ProcedureSource) < 3 && a.State != types.ASPANotEvaluated && int(a.State) < len(e.aspaCount[0][0]) {
 		e.aspaCount[a.Procedure][a.ProcedureSource][a.State].Inc()
 	}
 	// Combined posture
@@ -418,7 +465,7 @@ func (rv *Revalidation) revalidate(r *types.Route) {
 // revalidation that follows the next RTR sync. route must not be in the
 // table yet: routes in the table are never modified in place.
 func (e *Engine) RestoreROVReason(route *types.Route) bool {
-	res := e.rovAnnotator.Validate(route)
+	res := e.validateROV(route)
 	if res.State != route.ROV.State {
 		return false
 	}

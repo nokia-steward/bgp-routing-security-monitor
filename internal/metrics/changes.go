@@ -52,6 +52,15 @@ var (
 		Help: "Total per-route event actions (webhook, FlowSpec, log) suppressed by the RTR bulk guard.",
 	})
 
+	// Events the event engine dropped, by reason. queue_full: the engine's
+	// queue was full. Only events that match a rule with an action are
+	// queued (events.Engine.Emit), so every one counted here is an action,
+	// a webhook or FlowSpec rule, that did not run.
+	EventsDroppedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "raven_events_dropped_total",
+		Help: "Total events that matched a rule with an action but were dropped before the rule ran, by reason.",
+	}, []string{"reason"})
+
 	// RTR sessions that ended, in raven serve. Labels: cache, reason (the
 	// rtr monitor NDJSON disconnect_reason set: eof, reset, error_report,
 	// timeout, shutdown, version_upgrade, error).
@@ -61,7 +70,12 @@ var (
 	}, []string{"cache", "reason"})
 )
 
+// EventsDroppedQueueFull is raven_events_dropped_total's reason for an
+// event dropped because the event engine's queue was full.
+const EventsDroppedQueueFull = "queue_full"
+
 func init() {
+	EventsDroppedTotal.WithLabelValues(EventsDroppedQueueFull)
 	for _, source := range []string{SourceBMP, SourceRTR} {
 		for _, from := range Postures {
 			for _, to := range Postures {
