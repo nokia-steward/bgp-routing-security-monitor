@@ -53,6 +53,8 @@ lands in `path-suspect`.
 - **Containerlab** — [install guide](https://containerlab.dev/install/)
 - **Docker** — running and accessible without sudo (or use sudo)
 - **Routinator** — native binary or Docker (see Installing Routinator below)
+- **rsync** — Routinator needs it: some RIPE NCC publication points are
+  reachable only over rsync
 - **RAVEN** — built from source or installed via go install
 - **Prometheus** — Docker container
 - **Grafana** — Docker container
@@ -67,9 +69,13 @@ A Docker image is available at `nlnetlabs/routinator:latest`. Save the following
 repository-dir = "/home/routinator/.rpki-cache/repository"
 rtr-listen = ["0.0.0.0:3323"]
 http-listen = ["0.0.0.0:8323"]
-disable-rsync = true
+disable-rsync = false
 enable-aspa = true
 ```
+
+Keep `disable-rsync = false`. RIPE NCC now has publication points that are
+reachable only over rsync. With rsync disabled, their objects are missing,
+and lab prefixes such as AS1199's 145.102.136.0/22 come out not-found.
 
 Routinator 0.16 and later serve ASPA by default and accept `enable-aspa =
 true` as a no-change setting; Routinator 0.15.x and older need the line to
@@ -101,7 +107,7 @@ cat > ~/.routinator.conf << 'CONF'
 repository-dir = "/home/YOUR_USER/.rpki-cache/repository"
 rtr-listen = ["127.0.0.1:3323"]
 http-listen = ["127.0.0.1:8323"]
-disable-rsync = true
+disable-rsync = false   # needs rsync installed (e.g. apt install rsync)
 enable-aspa = true
 CONF
 
@@ -114,6 +120,28 @@ routinator server &
     downloads and validates the RPKI repository. A warm cache restart takes
     about 13 seconds. **Do not kill Routinator between demos** — the warm
     cache is essential for reliable demo startup.
+
+!!! warning "One session drives the lab at a time"
+    `demo-master.sh setup`, `down` and `reset` all kill Routinator (or the
+    `raven serve` that depends on it). If two terminals or two people drive the
+    lab at once, the second one tears down what the first one is using. Two
+    Routinator processes writing the same log and cache directory corrupt both.
+
+### Recovering a corrupt Routinator cache
+
+Suppose one trust anchor validates 0 objects while its RRDP endpoint answers
+and its TA certificate is valid. Then the local cache is corrupt, not the
+repository. Rebuild it:
+
+```bash
+pkill -x routinator
+mv ~/.rpki-cache/repository ~/.rpki-cache/repository.corrupt-$(date +%Y%m%d)
+mkdir -p ~/.rpki-cache/repository
+routinator -c ~/.routinator.conf server --rtr 127.0.0.1:3323 --http 127.0.0.1:8323 &
+```
+
+This is a cold start, so it takes about 4 minutes. Delete the moved-aside
+directory once the new cache validates.
 
 ## Quick Lab Start
 
@@ -171,6 +199,88 @@ bash lab/demo-master.sh leak-clean    # Withdraw the route leak
 bash lab/demo-master.sh whatif        # Run what-if simulator
 bash lab/demo-master.sh recommend     # Run ASPA recommender
 ```
+
+## Scenario Regression Check
+
+`lab/check.sh` runs the demo scenarios through `demo-master.sh`'s own
+subcommands and checks exactly what RAVEN reports for each one. Run it
+before a demo, or after changing the lab, `demo-master.sh` or RAVEN's
+validation. It catches problems like a cleanup step that removes state a
+later scenario needs. One such bug once made the route leak show as
+AS65000 origin-invalid instead of AS1199 path-suspect.
+
+**Prerequisites**
+
+- The lab is already deployed and `raven serve` is running, for example after
+  `bash lab/demo-master.sh setup`. check.sh never deploys, tears down or
+  restarts anything. It exits with status 2 and a message if the lab
+  containers or `raven serve` are not up.
+- Routinator is serving ASPA data (setup's default), so the leak can be
+  detected.
+- No scenario is live. Each scenario first checks that its prefix is at
+  baseline and skips itself if it isn't.
+- `python3`, `curl`, `docker` and `sudo` access to Docker (the same access
+  `demo-master.sh` needs), and a built `raven` binary (`make build`).
+
+**Running it**
+
+```bash
+bash lab/check.sh                    # every scenario
+bash lab/check.sh --only leak        # one scenario
+bash lab/check.sh --timeout 90       # per-assertion poll timeout (default 60s)
+bash lab/check.sh --list             # scenario names
+```
+
+For each scenario, check.sh does the following:
+
+1. Injects the scenario.
+2. Polls `raven routes --prefix <p> --format json` until the expected state
+   appears or the timeout passes.
+3. Cleans the scenario up.
+4. Polls until the prefix is back to baseline.
+
+It prints one `PASS`/`FAIL` line per check, showing what it expected and
+what RAVEN actually reported, then a summary. It exits 0 only if every check
+passed. The output of each `demo-master.sh` subcommand is kept in a
+temporary log directory, which check.sh names on its first line. If you
+interrupt check.sh while a scenario is live, it runs that scenario's
+cleanup subcommand before exiting.
+
+| Scenario | Inject / clean | Expected while live |
+|---|---|---|
+| `hijack` | `hijack` / `hijack-clean` | 192.0.2.0/24: only origin AS64496, all origin-invalid; `what-if --reject-invalid` lists AS64496. Gone after clean. |
+| `leak` | `leak` / `leak-clean` | 145.102.136.0/22: only origin AS1199, all path-suspect, failing hop AS1199→AS65000 (AS1199's only ASPA provider is AS1103); `what-if --aspa-enforce` lists that hop. Gone after clean. |
+| `hijack6` | `hijack6` / `unhijack6` | 2001:db8:2121::/48: AS65099 routes are origin-invalid. After clean, there are no AS65099 routes and the prefix matches its pre-injection state (AS64496, which legitimately originates it). |
+| `leak-order` | hijack cycle, then leak twice | The leak still reports AS1199 path-suspect after `hijack-clean` and after its own `leak-clean`. |
+
+Before each scenario, check.sh confirms that the RPKI data the scenario
+depends on is present. This keeps an environment gap from looking like a RAVEN
+regression:
+
+| Scenario | Needs |
+|---|---|
+| `hijack` | A VRP for 192.0.2.0/24 with AS65000, so AS64496 is invalid |
+| `leak` | 145.102.136.0/22 valid for AS1199, and RAVEN holding an ASPA for AS1199 that lists AS1103 |
+| `hijack6` | 2001:db8:2121::/48 valid for AS64496, so AS65099 is invalid |
+
+The ASPA record is read from RAVEN itself (`raven aspa --asn 1199`). RAVEN has
+no VRP lookup (`raven validate` reads only routes already in its table), so
+VRPs are checked with Routinator's validity API, the cache RAVEN syncs from
+(`ROUTINATOR_HTTP`, default `http://127.0.0.1:8323`). Each missing input
+prints an `ENV` line, and check.sh skips that scenario's checks.
+
+**Exit codes**
+
+| Code | Meaning |
+|---|---|
+| 0 | Every check passed. |
+| 1 | A RAVEN check failed. This wins over 3 when both happen. |
+| 2 | Bad usage, or the lab containers or `raven serve` are not up. |
+| 3 | No check failed, but at least one scenario was skipped for missing RPKI data (`ENV` lines). This is an environment problem, such as a trust anchor Routinator could not fetch. |
+
+`CHECK_TIMEOUT`, `POLL_INTERVAL`, `RAVEN_ADDR`, `RAVEN_BIN` and
+`ROUTINATOR_HTTP` override the defaults. `demo-master.sh` itself always
+queries `localhost:11020`.
 
 ## Grafana Dashboard
 
