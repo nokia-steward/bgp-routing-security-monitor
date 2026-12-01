@@ -89,7 +89,7 @@ func TestPeerDownScopeByRIB(t *testing.T) {
 // Loc-RIB; post-policy and Adj-RIB-Out stay out unless asked for.
 func TestDefaultViewIncludesLocRIB(t *testing.T) {
 	s := newTestServer(t)
-	s.cfg.Validation.ROV = true // every route gets a posture: unverified, with no VRP
+	s.engine.SetROVEnabled(true) // every route gets a posture: unverified, with no VRP
 	s.ingestRoute(locRIBRoute("1.1.1.0/24"), 1, 1)
 	s.ingestRoute(locRIBRoute("8.8.8.0/24"), 1, 2)
 	pre := routerRoute(routerB, "1.1.1.0/24")

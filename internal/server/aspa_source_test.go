@@ -179,14 +179,15 @@ func TestASPAOnAfterUpgradeRevalidates(t *testing.T) {
 	checkASPA(t, s, r, types.ASPAValid, "", types.PostureSecured)
 }
 
-// validation.aspa false: ASPA is never run, whatever the RTR version.
+// validation.aspa false: ASPA is never run, whatever the RTR version, and
+// the route's ASPA state is NotEvaluated; posture counts it as Unknown.
 func TestASPADisabled(t *testing.T) {
 	s, cache := aspaTestServer(t, false)
 	sendV2Sync(cache.Next(5 * time.Second).Conn)
 	waitSynced(t, s)
 	r := singleHop()
 	s.ingestRoute(r, 1, 1)
-	checkASPA(t, s, r, types.ASPAUnknown, validation.ASPAReasonDisabled, types.PostureOriginOnly)
+	checkASPA(t, s, r, types.ASPANotEvaluated, validation.ASPAReasonDisabled, types.PostureOriginOnly)
 }
 
 // Turning ASPA on or off requests a full revalidation of its own, after the

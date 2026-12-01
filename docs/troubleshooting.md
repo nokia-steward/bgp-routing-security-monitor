@@ -254,7 +254,8 @@ Check `aspa_reason` first:
 raven routes --format json | jq -r '.[].aspa_reason' | sort | uniq -c
 ```
 
-`ASPA disabled` means `validation.aspa` is `false` in `raven.yaml`. `no ASPA
+`ASPA disabled` (ASPA state `NotEvaluated`) means `validation.aspa` is
+`false` in `raven.yaml`. `no ASPA
 data (no RTR v2 session)` means no RTR cache has synced at protocol version
 2, the first with ASPA, so RAVEN does not verify ASPA at all (see
 [ASPA without ASPA data](architecture/validation-engine.md#aspa-without-aspa-data)).

@@ -23,7 +23,7 @@ import (
 // get ROV but not inbound ASPA verification, and raise no events.
 func TestAdjRIBOutKeptApart(t *testing.T) {
 	s := newTestServer(t)
-	s.cfg.Validation.ROV = true
+	s.engine.SetROVEnabled(true)
 	s.eventEngine = events.NewEngine(nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	var emitted []events.Event
 	s.testEmitted = func(ev events.Event) { emitted = append(emitted, ev) }

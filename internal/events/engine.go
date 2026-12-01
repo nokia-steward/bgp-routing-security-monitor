@@ -46,9 +46,11 @@ func (e *Engine) SetRTRBulkThreshold(n int) {
 	e.bulkThreshold = max(n, 0)
 }
 
-// Run reads events from eventCh and the engine's internal channel, evaluating
-// all rules concurrently for each event. It blocks until ctx is done and all
-// in-flight evaluations complete.
+// Run reads events from eventCh and the engine's internal channel, running
+// the rules concurrently for each event: an event from Emit goes to the
+// rules Emit matched it to, one from eventCh to every rule whose trigger
+// matches it. It blocks until ctx is done and all in-flight evaluations
+// complete.
 //
 // eventCh may be nil; in that case only events sent via Emit are processed.
 func (e *Engine) Run(ctx context.Context, eventCh <-chan Event) {
@@ -75,8 +77,9 @@ func (e *Engine) Run(ctx context.Context, eventCh <-chan Event) {
 		}
 		for i, rule := range e.rules {
 			targeted := i < len(event.targets) && event.targets[i]
-			// An event with targets (an rtr_bulk_change) goes to those
-			// rules only, once each; no other rule's trigger is asked.
+			// An event with targets (every event from Emit) goes to
+			// those rules only, once each; no other rule's trigger is
+			// asked.
 			if event.targets != nil && !targeted {
 				continue
 			}
@@ -93,17 +96,54 @@ func (e *Engine) Run(ctx context.Context, eventCh <-chan Event) {
 	}
 }
 
-// Emit sends an event to the engine's internal channel for processing by Run.
-// It is non-blocking: if the channel is full the event is dropped with a warning.
+// Emit queues an event for Run. It matches the event against the rules
+// first, on the caller's goroutine, and queues it only if it matches at
+// least one rule with an action, marked with those rules (targets), so the
+// queue holds only what will fire: a router's initial dump, every route of
+// which is an event, cannot fill the queue and push out the one event a
+// rule acts on. An event of a stale route (a snapshot artefact) matches no
+// rule. An event that already has targets (an rtr_bulk_change) is queued as
+// it is.
+//
+// It never blocks: if the queue is full the event is dropped, logged and
+// counted in raven_events_dropped_total{reason="queue_full"}.
 func (e *Engine) Emit(event Event) {
+	if event.targets == nil {
+		event.targets = e.match(event)
+		if event.targets == nil {
+			return // fires nothing
+		}
+	}
 	select {
 	case e.eventCh <- event:
 	default:
+		metrics.EventsDroppedTotal.WithLabelValues(metrics.EventsDroppedQueueFull).Inc()
 		e.logger.Warn("event channel full, dropping event",
 			"type", event.Type,
 			"id", event.ID,
 		)
 	}
+}
+
+// match returns which rules event fires: those with an action whose
+// trigger matches it. Nil if none does.
+func (e *Engine) match(event Event) []bool {
+	// Stale routes never fire rules: snapshot artefacts must never
+	// trigger active-response rules.
+	if event.Route != nil && event.Route.Stale {
+		return nil
+	}
+	var targets []bool
+	for i, rule := range e.rules {
+		if len(rule.Actions) == 0 || !rule.Trigger.Matches(event) {
+			continue
+		}
+		if targets == nil {
+			targets = make([]bool, len(e.rules))
+		}
+		targets[i] = true
+	}
+	return targets
 }
 
 // RTRBatch collects the per-route events of one RTR update (one

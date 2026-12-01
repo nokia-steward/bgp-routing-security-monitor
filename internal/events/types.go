@@ -143,8 +143,9 @@ type Event struct {
 	GlobalVisibility *external.GlobalVisibilityResult
 
 	// targets, if not nil, are the indexes of the rules this event is
-	// delivered to without their trigger being asked (an rtr_bulk_change
-	// event's rules); every other rule still sees it through its trigger.
+	// delivered to, and the only ones: Engine.Emit sets them to the rules
+	// with an action whose trigger matched, and an rtr_bulk_change event
+	// carries the rules it stands in for.
 	targets []bool
 }
 

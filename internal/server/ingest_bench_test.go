@@ -132,7 +132,7 @@ func newBenchServer(b *testing.B, n int) *Server {
 	if err != nil {
 		b.Fatal(err)
 	}
-	s.cfg.Validation.ROV = true
+	s.engine.SetROVEnabled(true)
 	s.vrpStore.ReplaceAll(vrpsCovering, 1, 1)
 	fillValidated(s, netip.MustParseAddr("192.0.2.1"), sessA, n)
 	return s
@@ -248,7 +248,7 @@ func BenchmarkIngestRoute(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	s.cfg.Validation.ROV = true
+	s.engine.SetROVEnabled(true)
 	s.vrpStore.ReplaceAll(sy.VRPs, 1, 1)
 	peer := netip.MustParseAddr("192.0.2.1")
 	routes := make([]types.Route, len(sy.Routes))

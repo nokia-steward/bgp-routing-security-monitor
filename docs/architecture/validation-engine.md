@@ -150,9 +150,15 @@ sessions carry no ASPA, verification turns off again with a WARN
 and another full revalidation.
 
 With `validation.aspa: false`, RAVEN never verifies ASPA: every route's
-ASPA state is `Unknown` with the reason `ASPA disabled`. Earlier releases
-ignored the setting. Neither kind of `Unknown` is counted in
-`raven_aspa_validations_total`, because no verification ran.
+ASPA state is `NotEvaluated` with the reason `ASPA disabled`, which posture
+counts as `Unknown`. Neither that nor the `Unknown` without ASPA data is
+counted in `raven_aspa_validations_total`, because no verification ran.
+
+With `validation.rov: false`, RAVEN never runs ROV, on ingest, on
+revalidation after an RTR update or for the API's VRP trace: every route's
+ROV state is `NotEvaluated` with the reason `ROV disabled`. ASPA still runs.
+For posture, `NotEvaluated` counts as `NotFound`, so a route leak is still
+`path-suspect`.
 
 ### Adj-RIB-Out routes
 

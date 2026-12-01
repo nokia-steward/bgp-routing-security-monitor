@@ -161,6 +161,7 @@ address as configured) or `router` (the BMP sysName). Alertmanager groups by
 | RavenMemoryHigh | warning | RSS above 85% of `GOMEMLIMIT` for 15m |
 | RavenMemoryGrowth | warning | RSS on course to pass `GOMEMLIMIT` within 24h, sustained 1h, after 6h of uptime |
 | RavenWatchEventsDropped | warning | `raven watch` events dropped in the last 10m |
+| RavenEventsDropped | warning | Events that matched an event rule with an action were dropped in the last 10m |
 
 Alertmanager inhibits RAVEN's other alerts for an instance while RavenDown
 fires, and RavenRTRStale and RavenRTRSerialStalled for a cache while its data
@@ -236,3 +237,13 @@ changes. `raven_watch_subscribers` shows how many streams are open. Find
 the slow consumer (a script piping into something blocking, a client over a
 slow link) and fix or restart it; it should resynchronise from
 `raven routes` rather than trust its stream.
+
+**RavenEventsDropped.** The event engine dropped events that matched a
+rule with an action (`raven_events_dropped_total`, by `reason`), so those
+webhooks, log lines or FlowSpec rules did not run: a must-fire rule, such as
+a default route in the global table, may not have alerted. `queue_full` means
+the engine's 1,000-event queue was full: only events a rule acts on are
+queued, so the rules' actions are not keeping up, usually because a webhook
+endpoint or GoBGP is slow or timing out. Check RAVEN's log for `event channel
+full` and `action failed`, fix the slow target, and check `raven routes` for
+the state the missed events would have reported.

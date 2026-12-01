@@ -19,6 +19,15 @@ func TestComputePosture(t *testing.T) {
 		{ROVInvalid, ASPAValid, PostureOriginInvalid},
 		{ROVInvalid, ASPAInvalid, PostureOriginInvalid},
 		{ROVInvalid, ASPAUnknown, PostureOriginInvalid},
+		// Not evaluated: ASPA counts as Unknown, ROV (until PR3's
+		// not-evaluated posture) as NotFound, so a leak still shows.
+		{ROVNotEvaluated, ASPAInvalid, PosturePathSuspect},
+		{ROVNotEvaluated, ASPAValid, PosturePathOnly},
+		{ROVNotEvaluated, ASPAUnknown, PostureUnverified},
+		{ROVNotEvaluated, ASPANotEvaluated, PostureUnverified},
+		{ROVValid, ASPANotEvaluated, PostureOriginOnly},
+		{ROVNotFound, ASPANotEvaluated, PostureUnverified},
+		{ROVInvalid, ASPANotEvaluated, PostureOriginInvalid},
 	}
 	for _, tt := range tests {
 		got := ComputePosture(tt.rov, tt.aspa)
@@ -128,5 +137,27 @@ func TestOriginASLocRIBOnlyLocalAS(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A route that was never validated must not read as Valid: the zero value
+// of both states is NotEvaluated.
+func TestValidationStateZeroValueIsNotEvaluated(t *testing.T) {
+	var r Route
+	if r.ROV.State != ROVNotEvaluated || r.ROV.State.String() != "NotEvaluated" {
+		t.Errorf("zero ROV state = %s, want NotEvaluated", r.ROV.State)
+	}
+	if r.ASPA.State != ASPANotEvaluated || r.ASPA.State.String() != "NotEvaluated" {
+		t.Errorf("zero ASPA state = %s, want NotEvaluated", r.ASPA.State)
+	}
+	for _, s := range []ROVState{ROVValid, ROVInvalid, ROVNotFound} {
+		if s == ROVNotEvaluated {
+			t.Errorf("ROV %s shares the zero value", s)
+		}
+	}
+	for _, s := range []ASPAState{ASPAValid, ASPAInvalid, ASPAUnknown, ASPAUnverifiable} {
+		if s == ASPANotEvaluated {
+			t.Errorf("ASPA %s shares the zero value", s)
+		}
 	}
 }

@@ -1,0 +1,75 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"io"
+
+	"github.com/spf13/cobra"
+
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/config"
+)
+
+// newConfigCmd is `raven config`, for working with the config file without
+// starting the daemon.
+func newConfigCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "config",
+		Short: "Work with the RAVEN config file",
+	}
+	cmd.AddCommand(&cobra.Command{
+		Use:   "check",
+		Short: "Check a config file the way raven serve loads it, without starting the daemon",
+		Long: `Check reads the config file (--config, or ./raven.yaml, /etc/raven/raven.yaml)
+the way raven serve does and prints every problem raven serve would stop on:
+each unknown key with its path and line, then the first invalid value.
+RAVEN_* environment variables apply, as they do for raven serve.
+
+It exits 0 when raven serve would accept the config, and 1 otherwise.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runConfigCheck(cmd.OutOrStdout())
+		},
+	})
+	return cmd
+}
+
+// errNoConfigFile is returned when there is no config file to check:
+// raven serve would run on defaults, which is rarely what was meant.
+var errNoConfigFile = errors.New("no config file found: pass --config <file>, or put raven.yaml in . or /etc/raven")
+
+func runConfigCheck(w io.Writer) error {
+	r := config.Check()
+	if r.File == "" {
+		return errNoConfigFile
+	}
+	for _, k := range r.Unknown {
+		fmt.Fprintf(w, "%s: unknown key\n", k.Location(r.File))
+	}
+	if r.Err != nil {
+		fmt.Fprintf(w, "%s: %v\n", r.File, r.Err)
+	}
+	if r.OK() {
+		fmt.Fprintf(w, "%s: OK\n", r.File)
+		return nil
+	}
+	var parts []string
+	if n := len(r.Unknown); n > 0 {
+		parts = append(parts, plural(n, "unknown key", "unknown keys"))
+	}
+	if r.Err != nil {
+		parts = append(parts, "an invalid value")
+	}
+	msg := parts[0]
+	if len(parts) == 2 {
+		msg += " and " + parts[1]
+	}
+	return fmt.Errorf("%s: %s; raven serve would not start", r.File, msg)
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}

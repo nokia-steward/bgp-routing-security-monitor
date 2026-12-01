@@ -1,7 +1,8 @@
 # Configuration
 
 RAVEN is configured via a YAML file. Every section is optional — RAVEN uses
-sensible defaults for anything not specified.
+sensible defaults for anything not specified. A key RAVEN does not know is
+an error: see [Unknown keys and `raven config check`](#unknown-keys-and-raven-config-check).
 
 ## Minimal Configuration
 
@@ -16,6 +17,42 @@ rtr:
 
 This is enough to get RAVEN running — BMP listener on port 11019, RTR
 connecting to a local Routinator instance.
+
+## Unknown keys and `raven config check`
+
+`raven serve` refuses to start on a config that sets a key RAVEN does not
+read, a misspelt one or one left over from an older release, and names
+every such key at once, with its file and line:
+
+```text
+Error: config: 3 unknown config keys in /etc/raven/raven.yaml:
+  /etc/raven/raven.yaml:5:3: validation.rvo
+  /etc/raven/raven.yaml:9:7: rtr.caches[0].preferance
+  /etc/raven/raven.yaml:23:13: events.rules[0].trigger.triggers[0].prefixs
+```
+
+Earlier releases ignored unknown keys, so a typo silently left a setting at
+its default, or an event rule that should have fired never did. Keys are
+matched ignoring case, as before. The keys under `headers` and
+`resource_attributes` are free-form.
+
+A key that exists but means nothing for its trigger or action type, such as
+`postures` on a `prefix` trigger, is not reported yet.
+
+To check a config without starting the daemon, before an upgrade or a
+restart, run:
+
+```bash
+raven config check --config /etc/raven/raven.yaml
+```
+
+It reads the file as `raven serve` does (without `--config`: `./raven.yaml`,
+then `/etc/raven/raven.yaml`), with `RAVEN_*` environment variables applied,
+and prints every unknown key as `file:line:column: path: unknown key`, then
+the first invalid value, if any. It prints `file: OK` and exits 0 when
+`raven serve` would accept the config, and exits 1 otherwise, or when there
+is no config file to check. Environment variables that are not RAVEN keys
+are not reported.
 
 ## Full Configuration Reference
 
@@ -48,8 +85,8 @@ rtr:
   stale-threshold: 0s               # How long data may go unchanged before rtr_stale (default 0: learned per cache)
 
 validation:
-  rov: true                         # Enable ROV annotation (default: true)
-  aspa: true                        # Enable ASPA annotation (default: true)
+  rov: true                         # Enable ROV annotation (default: true); false: ROV NotEvaluated, ASPA still runs
+  aspa: true                        # Enable ASPA annotation (default: true); false: ASPA NotEvaluated
   aspa-default-procedure: upstream  # upstream (default) | downstream | auto
   aspa-as-set-behavior: unverifiable # unverifiable | best-effort
   aspa-peers:                       # per-peer ASPA procedure (default: none)
@@ -207,12 +244,22 @@ one for the peer's ASN, then `aspa-default-procedure`. See
 [ASPA Path Verification](../getting-started/concepts.md#upstream-and-downstream-verification)
 for what the two procedures check and why the choice matters.
 
+**`validation.rov`** — With `true` (the default), RAVEN validates every
+route's origin against the VRPs. With `false`, RAVEN never runs ROV: every
+route's ROV state is `NotEvaluated` with the reason `ROV disabled`, routes
+have no VRP trace (`rov_vrps`), and an RTR update gives no route an ROV
+state. ASPA still runs, so a route leak still shows as `path-suspect`; for
+posture, `NotEvaluated` counts as `NotFound`. Earlier releases skipped ASPA
+too with `rov: false`, and then assigned ROV states anyway on the next RTR
+update.
+
 **`validation.aspa`** — With `true` (the default), RAVEN verifies ASPA once
 an RTR cache has synced at protocol version 2, the first with ASPA data;
 until then every route's ASPA state is `Unknown` with the reason
 `no ASPA data (no RTR v2 session)`. With `false`, RAVEN never verifies
-ASPA, and every route's ASPA state is `Unknown` with the reason
-`ASPA disabled`; earlier releases ignored the setting. See
+ASPA, and every route's ASPA state is `NotEvaluated` with the reason
+`ASPA disabled` (it was `Unknown` before); for posture it counts as
+`Unknown`. See
 [ASPA without ASPA data](../architecture/validation-engine.md#aspa-without-aspa-data).
 
 <a id="validationaspa-peers"></a>

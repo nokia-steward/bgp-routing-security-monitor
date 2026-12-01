@@ -93,7 +93,7 @@ func apiRoutes(t *testing.T, s *Server) []api.RouteResponse {
 func TestRestoredRoutesHaveReasonCodes(t *testing.T) {
 	dir := t.TempDir()
 	writeSnapshots(t, dir, true)
-	s, err := New(&config.Config{Persistence: config.PersistenceConfig{Enabled: true, SnapshotDir: dir}},
+	s, err := New(&config.Config{Validation: config.ValidationConfig{ROV: true}, Persistence: config.PersistenceConfig{Enabled: true, SnapshotDir: dir}},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +114,7 @@ func TestRestoredRoutesHaveReasonCodes(t *testing.T) {
 func TestRestoredRoutesWaitForVRPs(t *testing.T) {
 	dir := t.TempDir()
 	writeSnapshots(t, dir, false)
-	s, err := New(&config.Config{Persistence: config.PersistenceConfig{Enabled: true, SnapshotDir: dir}},
+	s, err := New(&config.Config{Validation: config.ValidationConfig{ROV: true}, Persistence: config.PersistenceConfig{Enabled: true, SnapshotDir: dir}},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)

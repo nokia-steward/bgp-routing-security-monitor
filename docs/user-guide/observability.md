@@ -166,6 +166,7 @@ raven_watch_events_dropped_total                              # watch events dro
 raven_watch_subscribers                                       # open raven watch streams (gauge)
 raven_events_rtr_bulk_changes_total                           # RTR updates reported as one rtr_bulk_change event
 raven_events_rtr_bulk_suppressed_actions_total                # per-route event actions the bulk guard did not run
+raven_events_dropped_total{reason="queue_full"}               # events a rule acts on, dropped: the event queue was full
 ```
 
 `raven_route_posture_changes_total` counts posture transitions of routes
@@ -178,6 +179,14 @@ A watcher whose next event cannot be written for 5 minutes is
 disconnected (see [Slow and stalled API clients](../deployment/hardening.md#slow-and-stalled-api-clients)).
 Disconnecting it adds nothing to the counter, and the events still in its
 buffer are discarded with it.
+
+The event engine queues an event only if it matches an event rule with an
+action, so a router's initial dump, every route of which is an event,
+cannot fill the queue (1,000 events) and push out the one a rule acts on.
+An event dropped because the queue is full anyway counts in
+`raven_events_dropped_total{reason="queue_full"}`: an action, perhaps a
+must-fire webhook, that did not run. The RavenEventsDropped alert in
+`deploy/` fires on it.
 `raven_watch_subscribers` is the number of open watch streams. It goes down
 whenever a stream ends, a stalled watcher's disconnect included. A watcher
 that asks for heartbeats also learns its own drop count from them, and

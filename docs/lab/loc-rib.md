@@ -43,7 +43,7 @@ handles the Loc-RIB, which has changed between releases (see
 for each of its three BGP neighbors, which RAVEN lists with 0 routes.
 
 StayRTR speaks RTR version 1 only, so RAVEN falls back to it, and the lab
-sets `validation.aspa: false`: every route's ASPA state is `Unknown`
+sets `validation.aspa: false`: every route's ASPA state is `NotEvaluated`
 (`ASPA disabled`), and postures are `unverified`, `origin-only` or
 `origin-invalid`.
 

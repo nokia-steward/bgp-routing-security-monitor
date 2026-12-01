@@ -208,9 +208,9 @@ type Server struct {
 	// routers names the monitored routers: the BMP listener in production.
 	routers  routerDirectory
 	vrpStore *store.VRPStore
-	// rov explains listed routes' ROV against vrpStore (rov_vrps); nil
-	// without a VRP store.
-	rov       *rov.Annotator
+	// rov explains listed routes' ROV (rov_vrps): the validation engine in
+	// raven serve, so that it is off while ROV is; nil without a VRP store.
+	rov       ROVExplainer
 	log       *slog.Logger
 	version   string
 	startTime time.Time
@@ -268,7 +268,7 @@ func NewServer(table *routetable.Table, bmpListen *bmp.Listener, vrpStore *store
 		s.routers = bmpListen
 	}
 	if vrpStore != nil {
-		s.rov = rov.NewAnnotator(vrpStore)
+		s.rov = annotatorExplainer{rov.NewAnnotator(vrpStore)}
 	}
 	s.mux.HandleFunc("/api/v1/routes", s.handleRoutes)
 	s.mux.HandleFunc("/api/v1/peers", s.handlePeers)
@@ -716,9 +716,29 @@ func routeToResponse(r *types.Route, routerName string) RouteResponse {
 func (s *Server) routeResponse(r *types.Route, routerName string) RouteResponse {
 	rr := routeToResponse(r, routerName)
 	if s.rov != nil {
-		addVRPTrace(&rr, s.rov.Explain(r))
+		if e, ok := s.rov.ExplainROV(r); ok {
+			addVRPTrace(&rr, e)
+		}
 	}
 	return rr
+}
+
+// ROVExplainer lists the VRPs covering a route for its VRP trace, or
+// reports false when ROV was not run on it (validation.Engine.ExplainROV).
+type ROVExplainer interface {
+	ExplainROV(*types.Route) (rov.Explanation, bool)
+}
+
+// SetROVExplainer replaces the VRP trace's source, so that it follows the
+// validation engine's ROV switch. raven serve passes its engine.
+func (s *Server) SetROVExplainer(e ROVExplainer) { s.rov = e }
+
+// annotatorExplainer explains every route against a VRP store: the VRP
+// trace without a validation engine, ROV always on.
+type annotatorExplainer struct{ a *rov.Annotator }
+
+func (x annotatorExplainer) ExplainROV(r *types.Route) (rov.Explanation, bool) {
+	return x.a.Explain(r), true
 }
 
 // addVRPTrace sets rr's rov_vrps and rov_deciding_vrp from e.

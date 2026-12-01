@@ -179,7 +179,7 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 // final VRPs, with every index consistent.
 func TestConcurrentIngestAndRTRUpdates(t *testing.T) {
 	s := newTestServer(t)
-	s.cfg.Validation.ROV = true // validate on ingest, as in production
+	s.engine.SetROVEnabled(true) // validate on ingest, as in production
 	s.vrpStore.ReplaceAll(vrpsMatching, 1, 1)
 	close(s.rtrReady)
 	ctx, cancel := context.WithCancel(context.Background())
