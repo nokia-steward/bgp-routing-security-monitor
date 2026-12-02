@@ -228,6 +228,8 @@ func New(cfg *config.Config, log *slog.Logger) (*Server, error) {
 		data:         telemetry.NewDataTracker(),
 	}
 	srv.data.SetThreshold(cfg.RTR.StaleThreshold)
+	// Metric labels name routers as the BMP metrics do: sysName, else address.
+	engine.SetRouterNamer(srv.bmpListen.RouterName)
 
 	// Existing API server
 	srv.bmpListen.SetAllowedRouters(allowed)

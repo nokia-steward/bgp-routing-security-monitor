@@ -47,6 +47,17 @@ var (
 		Help: "Total malformed BGP UPDATEs received via BMP, by RFC 7606 action and reason.",
 	}, []string{"action", "reason"})
 
+	// Routes received over BMP whose AS_PATH was verified without a leading
+	// copy of the monitored router's own AS: on Adj-RIB-In from an eBGP
+	// peer, the first AS when it is the router's AS; on Loc-RIB, every
+	// leading copy. FRR 10.2 reports paths this way. Counted once per
+	// route announcement, not on revalidation. Label: router (sysName, or
+	// its address when it sent none).
+	BMPLeadingLocalASStrippedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "raven_bmp_leading_local_as_stripped_total",
+		Help: "Total routes received via BMP whose AS_PATH was verified without a leading copy of the router's own AS.",
+	}, []string{"router"})
+
 	// RTR session state: 1=connected 0=down. Label: cache.
 	RTRSessionState = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "raven_rtr_session_state",

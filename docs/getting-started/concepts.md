@@ -218,6 +218,10 @@ AS_PATH must be the peer's own ASN. A route that fails it is `Invalid` with
 neighbor-AS check failed: first AS in AS_PATH is AS64511, peer is AS64500
 ```
 
+The check, like verification itself, sees the path without a leading copy
+of the monitored router's own AS, which FRR 10.2 adds to the paths it
+reports (see [aspa-peers](../user-guide/configuration.md)).
+
 RAVEN skips the check for routes that use the default procedure, because
 nothing tells it what the neighbor is. It also skips it for `rs` peers. A
 route server is transparent: it passes on its clients' routes without adding

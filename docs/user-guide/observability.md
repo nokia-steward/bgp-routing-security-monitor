@@ -109,7 +109,16 @@ raven_route_table_size{rib="loc-rib"}
 raven_bmp_session_state{router="edge1"}                                   # 1=up, 0=down
 raven_bmp_messages_total{router="edge1", msg_type="route_monitoring"}
 raven_bmp_peer_state{router="edge1", router_addr="192.0.2.1", peer="198.51.100.1", peer_distinguisher=""}   # 1=established, 0=down
+raven_bmp_leading_local_as_stripped_total{router="edge1"}                  # routes verified without the router's own AS in front
 ```
+
+`raven_bmp_leading_local_as_stripped_total` counts route announcements
+whose AS_PATH starts with the monitored router's own AS, which RAVEN
+removes before ASPA verification. On Adj-RIB-In from an eBGP peer it removes
+the first AS; on Loc-RIB, every leading copy. FRR 10.2 reports paths this
+way. Each announcement is counted once; revalidation after an RTR update
+does not count again. A rising count from a router that is not FRR means
+its BMP feed puts its own AS first too.
 
 `router` is the router's BMP sysName, or its address when it sent none. A
 router's Loc-RIB instance has its own `raven_bmp_peer_state` series, with

@@ -85,21 +85,28 @@ func TestLocRIBASPAProcedureFromNeighborAS(t *testing.T) {
 }
 
 // The same entry on an Adj-RIB-In route is matched by the peer's AS and keeps
-// the neighbor-AS check: the router's own AS first fails it.
+// the neighbor-AS check. A path led by the router's own AS (FRR 10.2.5) passes
+// it once that AS is removed; a path led by any other AS fails it.
 func TestAdjRIBInKeepsNeighborCheck(t *testing.T) {
 	e := locRIBEngine(t, []config.ASPAPeer{{ASN: locN, NeighborRole: "provider"}})
-	r := locRIBTestRoute(locN, locO)
-	r.RIBType, r.PeerType, r.PeerAddr, r.PeerASN = types.AdjRIBInPre, types.PeerTypeGlobal, netip.MustParseAddr("10.0.1.2"), locN
-	e.ValidateRoute(r)
-	if r.ASPA.State != types.ASPAValid || r.ASPA.ProcedureSource != types.ASPASourceConfigASN {
-		t.Errorf("Adj-RIB-In route: ASPA %s/%s, want Valid/config-asn", r.ASPA.State, r.ASPA.ProcedureSource)
-	}
-	r = locRIBTestRoute(locL, locN, locO)
-	r.RIBType, r.PeerType, r.PeerAddr, r.PeerASN = types.AdjRIBInPre, types.PeerTypeGlobal, netip.MustParseAddr("10.0.1.2"), locN
-	e.ValidateRoute(r)
-	if r.ASPA.State != types.ASPAInvalid || r.ASPA.Reason == "" {
-		t.Errorf("Adj-RIB-In route starting with another AS: ASPA %s (%q), want Invalid by the neighbor-AS check",
-			r.ASPA.State, r.ASPA.Reason)
+	for _, tc := range []struct {
+		name  string
+		path  []uint32
+		state types.ASPAState
+		fails bool // by the neighbor-AS check
+	}{
+		{"the peer's AS first", []uint32{locN, locO}, types.ASPAValid, false},
+		{"the router's own AS first", []uint32{locL, locN, locO}, types.ASPAValid, false},
+		{"another AS first", []uint32{64999, locN, locO}, types.ASPAInvalid, true},
+	} {
+		r := locRIBTestRoute(tc.path...)
+		r.RIBType, r.PeerType, r.PeerAddr, r.PeerASN = types.AdjRIBInPre, types.PeerTypeGlobal, netip.MustParseAddr("10.0.1.2"), locN
+		e.ValidateRoute(r)
+		failed := strings.HasPrefix(r.ASPA.Reason, "neighbor-AS check failed")
+		if r.ASPA.State != tc.state || failed != tc.fails || r.ASPA.ProcedureSource != types.ASPASourceConfigASN {
+			t.Errorf("%s: ASPA %s/%s (%q), want %s, neighbor-AS check failing: %v",
+				tc.name, r.ASPA.State, r.ASPA.ProcedureSource, r.ASPA.Reason, tc.state, tc.fails)
+		}
 	}
 }
 
@@ -112,26 +119,33 @@ func TestWithoutLeadingAS(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		asn      uint32
+		limit    int // 0: every leading copy
 		raw      []types.ASSegment
 		flat     []uint32 // when raw is nil
 		wantRaw  []types.ASSegment
 		wantFlat []uint32
 		stripped bool
 	}{
-		{"one copy", 65000, []types.ASSegment{sq(65000, 64510, 64500)}, nil,
+		{"one copy", 65000, 0, []types.ASSegment{sq(65000, 64510, 64500)}, nil,
 			[]types.ASSegment{sq(64510, 64500)}, []uint32{64510, 64500}, true},
-		{"prepended, across segments", 65000, []types.ASSegment{sq(65000), sq(65000, 64510), st(1, 2)}, nil,
+		{"prepended, across segments", 65000, 0, []types.ASSegment{sq(65000), sq(65000, 64510), st(1, 2)}, nil,
 			[]types.ASSegment{sq(64510), st(1, 2)}, []uint32{64510, 1, 2}, true},
-		{"only the local AS", 65000, []types.ASSegment{sq(65000)}, nil,
+		{"only the local AS", 65000, 0, []types.ASSegment{sq(65000)}, nil,
 			nil, []uint32{}, true},
-		{"not first", 65000, []types.ASSegment{sq(64510, 65000)}, nil,
+		{"not first", 65000, 0, []types.ASSegment{sq(64510, 65000)}, nil,
 			[]types.ASSegment{sq(64510, 65000)}, []uint32{64510, 65000}, false},
-		{"first in an AS_SET", 65000, []types.ASSegment{st(65000, 64510)}, nil,
+		{"first in an AS_SET", 65000, 0, []types.ASSegment{st(65000, 64510)}, nil,
 			[]types.ASSegment{st(65000, 64510)}, []uint32{65000, 64510}, false},
-		{"unknown local AS", 0, []types.ASSegment{sq(0, 64510)}, nil,
+		{"unknown local AS", 0, 0, []types.ASSegment{sq(0, 64510)}, nil,
 			[]types.ASSegment{sq(0, 64510)}, []uint32{0, 64510}, false},
-		{"no segments (from a snapshot)", 65000, nil, []uint32{65000, 65000, 64510},
+		{"no segments (from a snapshot)", 65000, 0, nil, []uint32{65000, 65000, 64510},
 			nil, []uint32{64510}, true},
+		{"limit 1: one of two prepended copies", 65000, 1, []types.ASSegment{sq(65000, 65000, 64510)}, nil,
+			[]types.ASSegment{sq(65000, 64510)}, []uint32{65000, 64510}, true},
+		{"limit 1 ending at a segment's end: no empty segment", 65000, 1, []types.ASSegment{sq(65000), sq(65000, 64510)}, nil,
+			[]types.ASSegment{sq(65000, 64510)}, []uint32{65000, 64510}, true},
+		{"limit 1, no segments", 65000, 1, nil, []uint32{65000, 65000, 64510},
+			nil, []uint32{65000, 64510}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &types.Route{ASPathRaw: tc.raw, ASPath: tc.flat}
@@ -141,7 +155,7 @@ func TestWithoutLeadingAS(t *testing.T) {
 				}
 			}
 			before := slices.Clone(r.ASPath)
-			got, stripped := withoutLeadingAS(r, tc.asn)
+			got, stripped := withoutLeadingAS(r, tc.asn, tc.limit)
 			if stripped != tc.stripped {
 				t.Fatalf("stripped = %v, want %v", stripped, tc.stripped)
 			}

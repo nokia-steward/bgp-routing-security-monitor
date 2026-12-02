@@ -110,7 +110,9 @@ func (s *Server) flushRTRBatch() {
 // attributes and the validation results (state, reason, posture). It ignores
 // when the route was received, which session owns it, whether it was stale
 // (callers treat a stale route as not there) and validation detail that does
-// not change a result (which VRPs matched, the per-hop ASPA breakdown).
+// not change a result (which VRPs matched, the per-hop ASPA breakdown, and
+// whether a leading local AS was removed, which follows from the path, local
+// AS, peer AS and RIB compared here).
 func sameRoute(a, b *types.Route) bool {
 	return a.Router == b.Router &&
 		a.PeerDistinguisher == b.PeerDistinguisher &&

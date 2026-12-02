@@ -18,6 +18,9 @@ var sameRouteIgnores = map[string]bool{
 	"Stale":           true, // callers treat a stale route as not there
 	"ROV.MatchedVRPs": true, // detail: which VRPs matched
 	"ASPA.HopDetails": true, // detail: the per-hop breakdown
+	// Derived from ASPath, LocalASN, PeerASN and RIBType, all compared: it
+	// cannot differ while they are equal.
+	"ASPA.LeadingLocalASStripped": true,
 }
 
 // Every field of types.Route is either compared by sameRoute or listed in

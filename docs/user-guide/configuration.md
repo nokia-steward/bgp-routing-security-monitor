@@ -300,6 +300,14 @@ is left out because it does not add its own AS to the AS_PATH, so the check
 would fail on every route it sends. RAVEN skips the check for routes with an
 empty AS_PATH or an unknown peer ASN.
 
+Some routers put their own AS first in the AS_PATHs they report over BMP:
+FRR 10.2 does it on Adj-RIB-In, pre- and post-policy. On an Adj-RIB-In route
+from an eBGP peer, RAVEN removes a first AS that is the router's own (from
+the BMP Peer Up's sent OPEN) before verifying the path and before the
+neighbor-AS check. Nothing is removed for an iBGP peer. The route keeps its
+AS_PATH as received; `raven_bmp_leading_local_as_stripped_total` counts these
+routes per router.
+
 Loc-RIB routes (BMP peer type 3, RFC 9069) have no neighbor address: their
 procedure comes from an `asn` entry for the neighbor AS, the first AS of
 the AS_PATH, then `aspa-default-procedure`. `address` entries never match

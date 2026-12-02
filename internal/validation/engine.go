@@ -1,6 +1,7 @@
 package validation
 
 import (
+	"net/netip"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -39,6 +40,10 @@ type Engine struct {
 	// ROV state is NotEvaluated. Ingest, revalidation, the API's VRP trace
 	// (ExplainROV) and snapshot restore all read it here.
 	rovOff atomic.Bool
+
+	// routerName names a router for metric labels (SetRouterNamer); nil
+	// labels by address. Set once before validation starts.
+	routerName func(netip.Addr) string
 }
 
 // ROVReasonDisabled is the ROV Reason of a route when validation.rov is false.
@@ -137,6 +142,27 @@ func NewEngine(vrpStore *store.VRPStore, aspaStore *store.ASPAStore, sel *aspa.S
 // runs the same annotate, so both pick the ASPA procedure the same way.
 func (e *Engine) ValidateRoute(route *types.Route) {
 	route.ROV, route.ASPA, route.SecurityPosture = e.annotate(route)
+	if route.ASPA.LeadingLocalASStripped {
+		// Counted here, once per announcement; revalidation (Revalidated)
+		// re-derives the flag without counting.
+		metrics.BMPLeadingLocalASStrippedTotal.WithLabelValues(e.routerLabel(route.Router)).Inc()
+	}
+}
+
+// SetRouterNamer sets how the engine names a router in metric labels: its
+// BMP sysName, or "" for none, in which case the address is used. Call it
+// before routes are validated.
+func (e *Engine) SetRouterNamer(name func(netip.Addr) string) { e.routerName = name }
+
+// routerLabel is the router label of a metric: the router's sysName, or its
+// address when it has none (as raven_bmp_session_state has it).
+func (e *Engine) routerLabel(router netip.Addr) string {
+	if e.routerName != nil {
+		if n := e.routerName(router); n != "" {
+			return n
+		}
+	}
+	return router.String()
 }
 
 // aspaNotVerifiedOutbound is the ASPA Reason on Adj-RIB-Out routes.
@@ -165,17 +191,21 @@ func (e *Engine) annotate(route *types.Route) (types.ROVResult, types.ASPAResult
 		if why == ASPAReasonDisabled {
 			st = types.ASPANotEvaluated
 		}
-		a := types.ASPAResult{State: st, Reason: why}
+		_, stripped := VerificationPath(route)
+		a := types.ASPAResult{State: st, Reason: why, LeadingLocalASStripped: stripped}
 		return rovRes, a, types.ComputePosture(rovRes.State, a.State)
 	}
-	// ASPA, with the procedure for the peer the route was learned from
+	// ASPA, with the procedure for the peer the route was learned from, on
+	// the path without the router's own AS in front (VerificationPath).
+	v, stripped := VerificationPath(route)
 	var a types.ASPAResult
 	if route.RIBType == types.LocRIB {
-		a = e.validateLocRIB(route)
+		a = e.validateLocRIB(v)
 	} else {
 		sel := e.aspaSelector.Select(route.PeerAddr, route.PeerASN)
-		a = e.aspaAnnotator.ValidateSelection(route, sel)
+		a = e.aspaAnnotator.ValidateSelection(v, sel)
 	}
+	a.LeadingLocalASStripped = stripped
 	if int(a.Procedure) < 2 && int(a.ProcedureSource) < 3 && a.State != types.ASPANotEvaluated && int(a.State) < len(e.aspaCount[0][0]) {
 		e.aspaCount[a.Procedure][a.ProcedureSource][a.State].Inc()
 	}
@@ -183,25 +213,16 @@ func (e *Engine) annotate(route *types.Route) (types.ROVResult, types.ASPAResult
 	return rovRes, a, types.ComputePosture(rovRes.State, a.State)
 }
 
-// validateLocRIB verifies a Loc-RIB route's AS_PATH. A Loc-RIB route has no
-// neighbor address (RFC 9069), so its procedure comes from the neighbor AS,
-// the first AS of the path: an aspa-peers asn entry, then
-// aspa-default-procedure. The neighbor-AS check does not apply.
-//
-// Some routers (FRR 10.2) put their own AS first in a Loc-RIB AS_PATH. The
-// route's LocalASN is the router's AS (the Loc-RIB header's Peer AS), and a
-// path starting with it would have verification check the router against
-// itself, so those leading copies are removed before choosing the procedure
-// and verifying. The stored route keeps its path as received.
+// validateLocRIB verifies a Loc-RIB route's AS_PATH, v being the route as
+// VerificationPath gives it. A Loc-RIB route has no neighbor address (RFC
+// 9069), so its procedure comes from the neighbor AS, the first AS of the
+// path: an aspa-peers asn entry, then aspa-default-procedure. The
+// neighbor-AS check does not apply.
 //
 // For a best path learned over iBGP the first AS is the neighbor of the
 // border router that learned it, not of this router; the procedure is chosen
 // for that AS all the same.
-func (e *Engine) validateLocRIB(route *types.Route) types.ASPAResult {
-	v := route
-	if stripped, ok := withoutLeadingAS(route, route.LocalASN); ok {
-		v = stripped
-	}
+func (e *Engine) validateLocRIB(v *types.Route) types.ASPAResult {
 	var neighbor uint32
 	if len(v.ASPath) > 0 {
 		neighbor = v.ASPath[0]
@@ -209,11 +230,45 @@ func (e *Engine) validateLocRIB(route *types.Route) types.ASPAResult {
 	return e.aspaAnnotator.ValidateSelection(v, e.aspaSelector.SelectASN(neighbor))
 }
 
+// VerificationPath returns route as ASPA verifies it, and whether its
+// AS_PATH lost a leading copy of the monitored router's own AS (LocalASN).
+// The route itself is not changed: it keeps its path as received.
+//
+// FRR 10.2 puts the router's own AS first in the AS_PATHs it reports over
+// BMP. A path starting with it would have verification check the hop from
+// the neighbor into the router itself, an edge the draft never verifies
+// (§5.1), and fail the neighbor-AS check on every route. So:
+//
+//   - Loc-RIB: every leading copy is removed. LocalASN is the Loc-RIB
+//     header's Peer AS (RFC 9069).
+//   - Adj-RIB-In, pre- and post-policy: the first AS is removed when it is
+//     the router's AS from the Peer Up's sent OPEN and the peer is eBGP
+//     (its AS is not the router's). An eBGP neighbor puts its own AS first,
+//     so the router's AS cannot lead a path it sent. Over iBGP the
+//     router's AS is the peer's too, and nothing is removed.
+//   - Adj-RIB-Out, and any route whose local AS is not known: nothing.
+func VerificationPath(route *types.Route) (*types.Route, bool) {
+	switch route.RIBType {
+	case types.LocRIB:
+		return withoutLeadingAS(route, route.LocalASN, 0)
+	case types.AdjRIBInPre, types.AdjRIBInPost:
+		if route.PeerASN == route.LocalASN {
+			return route, false // iBGP
+		}
+		return withoutLeadingAS(route, route.LocalASN, 1)
+	}
+	return route, false
+}
+
 // withoutLeadingAS returns a copy of route whose AS_PATH no longer starts
 // with asn, and true; or route's own pointer and false if the path does not
-// start with asn in an AS_SEQUENCE (or asn is 0). Every leading copy is
-// removed: one would remain a hop of its own after prepends are collapsed.
-func withoutLeadingAS(route *types.Route, asn uint32) (*types.Route, bool) {
+// start with asn in an AS_SEQUENCE (or asn is 0). At most limit copies are
+// removed, every leading copy if limit is 0: on Loc-RIB one would remain a
+// hop of its own after prepends are collapsed.
+func withoutLeadingAS(route *types.Route, asn uint32, limit int) (*types.Route, bool) {
+	if limit <= 0 {
+		limit = len(route.ASPath)
+	}
 	if asn == 0 || len(route.ASPath) == 0 || route.ASPath[0] != asn {
 		return route, false
 	}
@@ -222,7 +277,7 @@ func withoutLeadingAS(route *types.Route, asn uint32) (*types.Route, bool) {
 		// No segments (a route restored from a snapshot): the flattened
 		// path alone.
 		cp := *route
-		for len(cp.ASPath) > 0 && cp.ASPath[0] == asn {
+		for n := 0; n < limit && len(cp.ASPath) > 0 && cp.ASPath[0] == asn; n++ {
 			cp.ASPath = cp.ASPath[1:]
 		}
 		return &cp, true
@@ -238,7 +293,7 @@ func withoutLeadingAS(route *types.Route, asn uint32) (*types.Route, bool) {
 			break
 		}
 		k := 0
-		for k < len(seg.ASNs) && seg.ASNs[k] == asn {
+		for n+k < limit && k < len(seg.ASNs) && seg.ASNs[k] == asn {
 			k++
 		}
 		n += k
@@ -247,6 +302,8 @@ func withoutLeadingAS(route *types.Route, asn uint32) (*types.Route, bool) {
 			stripped = append(stripped, raw[i+1:]...)
 			break
 		}
+		// The whole segment went. Once the limit is reached, the next
+		// segment is kept whole (k stays 0 there).
 	}
 	if n == 0 {
 		return route, false
@@ -280,6 +337,7 @@ func sameValidation(a, b *types.Route) bool {
 		!slices.Equal(a.ROV.MatchedVRPs, b.ROV.MatchedVRPs) ||
 		a.ASPA.State != b.ASPA.State || a.ASPA.Procedure != b.ASPA.Procedure ||
 		a.ASPA.ProcedureSource != b.ASPA.ProcedureSource || a.ASPA.Reason != b.ASPA.Reason ||
+		a.ASPA.LeadingLocalASStripped != b.ASPA.LeadingLocalASStripped ||
 		!slices.Equal(a.ASPA.HopDetails, b.ASPA.HopDetails) {
 		return false
 	}

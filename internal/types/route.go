@@ -706,6 +706,12 @@ type ASPAResult struct {
 	Procedure  ASPAProcedure
 	// ProcedureSource says whether Procedure came from aspa-peers or the default.
 	ProcedureSource ASPAProcedureSource
+	// LeadingLocalASStripped reports that the AS_PATH was verified without
+	// a leading copy of the monitored router's own AS (LocalASN), which
+	// some routers put first in the paths they report over BMP (see
+	// validation.VerificationPath). The route keeps its path as received.
+	// It sits in the padding after ProcedureSource: the struct does not grow.
+	LeadingLocalASStripped bool
 	// Reason explains an Invalid that no hop accounts for (neighbor-AS check).
 	Reason string
 }

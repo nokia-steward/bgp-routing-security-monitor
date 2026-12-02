@@ -37,3 +37,56 @@ func TestRecommendIgnoresLocRIB(t *testing.T) {
 		t.Errorf("AS%d providers %+v, want AS%d observed once", originAS, ps, neighborAS)
 	}
 }
+
+// The lab's edge router (FRR 10.2.5, AS65001) reports its Adj-RIB-In paths
+// with its own AS first. Read as received, every route from its provider
+// AS65000 made AS65001 look like AS65000's provider. Read as ASPA verifies
+// them, they do not; the relationships the paths really show remain.
+func TestRecommendOnFRRPathsIgnoresLeadingLocalAS(t *testing.T) {
+	const edge, upstream, internet, attacker = 65001, 65000, 64496, 65099
+	router := netip.MustParseAddr("172.20.20.2")
+	table := routetable.New()
+	for i, r := range []struct {
+		peer    string
+		peerASN uint32
+		prefix  string
+		path    []uint32
+	}{
+		// As RAVEN stored them from the lab on 2026-12-02.
+		{"10.0.0.1", upstream, "10.10.0.0/24", []uint32{edge, upstream}},
+		{"10.0.0.1", upstream, "100.64.0.0/24", []uint32{edge, upstream}},
+		{"10.0.0.1", upstream, "198.51.100.0/24", []uint32{edge, upstream}},
+		{"10.0.0.1", upstream, "203.0.113.0/24", []uint32{edge, upstream}},
+		{"2001:db8:10:2::1", upstream, "2001:db8:2121::/48", []uint32{edge, upstream, internet}},
+		{"2001:db8:10:2::1", upstream, "2001:db8:6501::/48", []uint32{edge, upstream, edge}},
+		{"2001:db8:10:4::2", attacker, "2001:db8:6501::/48", []uint32{edge, attacker, edge}},
+	} {
+		table.Insert(&types.Route{Router: router, PeerAddr: netip.MustParseAddr(r.peer), PeerASN: r.peerASN,
+			LocalASN: edge, Prefix: netip.MustParsePrefix(r.prefix), PathID: uint32(i),
+			ASPath: r.path, ASPathRaw: []types.ASSegment{{Type: types.ASSegmentSequence, ASNs: r.path}},
+			RIBType: types.AdjRIBInPre})
+	}
+	aspas := store.NewASPAStore()
+	aspas.AddProvider(upstream, internet)
+	aspas.AddProvider(edge, upstream)
+
+	got, err := NewRecommender(table, aspas).Recommend(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	providers := map[uint32]map[uint32]int{}
+	for _, s := range got {
+		providers[s.CustomerASN] = map[uint32]int{}
+		for _, p := range s.SuggestedProviders {
+			providers[s.CustomerASN][p.ProviderASN] = p.ObservedCount
+		}
+	}
+	if n, ok := providers[upstream][edge]; ok {
+		t.Errorf("AS%d suggested as a provider of AS%d (%d routes): the router's own leading AS was read as a hop",
+			edge, upstream, n)
+	}
+	if providers[internet][upstream] != 1 || providers[edge][upstream] != 1 || providers[edge][attacker] != 1 {
+		t.Errorf("suggestions %v, want AS%d->AS%d, AS%d->AS%d and AS%d->AS%d once each",
+			providers, internet, upstream, edge, upstream, edge, attacker)
+	}
+}
