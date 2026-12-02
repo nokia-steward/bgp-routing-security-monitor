@@ -11,6 +11,7 @@ import (
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/routetable"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/rtr/store"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/validation"
 )
 
 type Recommender struct {
@@ -60,8 +61,9 @@ func (r *Recommender) Recommend(ctx context.Context, opts *RecommendOptions) ([]
 
 	// Adj-RIB-In pre-policy only, not the default view: relationships are
 	// inferred from paths as neighbors sent them. A Loc-RIB path is not
-	// one: FRR 10.2 puts the router's own AS first, and a path learned
-	// over iBGP starts at a border router's neighbor.
+	// one: a path learned over iBGP starts at a border router's neighbor.
+	// Each path is read as ASPA verifies it (validation.VerificationPath),
+	// without the router's own AS that FRR 10.2 puts first.
 	filter := routetable.Filter{RIBs: types.RIBSetOf(types.AdjRIBInPre)}
 	if opts.FilterPeer != "" {
 		if _, err := netip.ParseAddr(opts.FilterPeer); err != nil {
@@ -80,7 +82,10 @@ func (r *Recommender) Recommend(ctx context.Context, opts *RecommendOptions) ([]
 
 	for i := range routes {
 		route := &routes[i]
-		path := route.ASPath
+		// The path ASPA verifies, not the one received: FRR 10.2 puts the
+		// router's own AS first, and that AS is not the neighbor's provider.
+		v, _ := validation.VerificationPath(route)
+		path := v.ASPath
 		if len(path) < 2 {
 			continue
 		}

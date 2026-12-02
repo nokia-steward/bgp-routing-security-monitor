@@ -20,6 +20,10 @@ the entries below.
   accept it (see Changed).
 - New alert RavenEventsDropped in `deploy/prometheus/raven-alerts.yml`;
   reload the rules.
+- Adj-RIB-In routes from FRR 10.2 routers can change ASPA state on upgrade,
+  most from `Invalid` to `Valid` or `Unknown`, and with them posture, from
+  path-suspect to secured, origin-only or unverified: RAVEN no longer
+  verifies the router's own AS that FRR puts first (see Fixed).
 
 ### Added
 - `raven config check` checks a config file the way `raven serve` loads it,
@@ -108,6 +112,18 @@ the entries below.
   the running process's environment, and the Docker flag.
 
 ### Fixed
+- ASPA verified the hop into the monitored router itself on Adj-RIB-In routes
+  from FRR 10.2, which puts the router's own AS first in the AS_PATHs it
+  reports over BMP, pre- and post-policy. That hop, which the draft never
+  checks, made routes `Invalid` (path-suspect) whenever the neighbor's ASPA
+  did not list the monitored router as its provider, and the neighbor-AS
+  check failed on every such route. On an Adj-RIB-In route from an eBGP
+  peer, RAVEN now verifies the path without a first AS that is the router's
+  own (from the Peer Up's sent OPEN), as it already did for Loc-RIB. The
+  route keeps its path as received. `raven aspa recommend` reads paths the
+  same way: it no longer suggests the monitored router as a provider of
+  every neighbor it hears from. New counter
+  `raven_bmp_leading_local_as_stripped_total{router}`.
 - `validation.rov: false` skipped ASPA as well as ROV, so route leaks went
   unseen, and routes were left with ROV `Valid` and no posture. And RTR
   revalidation ran ROV anyway, so after the first RTR update routes had ROV
