@@ -171,8 +171,59 @@ const aspaNotVerifiedOutbound = "not ASPA-verified: Adj-RIB-Out (outbound) route
 // annotate runs ROV and ASPA for route against the current stores without
 // changing it.
 func (e *Engine) annotate(route *types.Route) (types.ROVResult, types.ASPAResult, types.SecurityPosture) {
+	return e.annotateInto(route, nil)
+}
+
+// Trace is a route's validation worked out again against the stores as they
+// are now, with how each part reached its result, for raven explain. It is
+// built by the code validation runs, so it cannot disagree with it; nothing
+// in it is stored on the route.
+type Trace struct {
+	ROV types.ROVResult
+	// ROVRun is false while ROV is off (ROV is then NotEvaluated).
+	ROVRun bool
+	// ROVExplanation splits Covering as rov.Explain does. Covering and
+	// CoveringOwners (each VRP's owner mask) come from one published index,
+	// the one ROV was decided against.
+	ROVExplanation rov.Explanation
+	Covering       []types.VRP
+	CoveringOwners []uint64
+
+	ASPA types.ASPAResult
+	// ASPARun is false when ASPA was not verified: an Adj-RIB-Out route,
+	// or no ASPA data or ASPA off (ASPA.Reason says which). ASPATrace and
+	// Verified are set only when it ran.
+	ASPARun   bool
+	ASPATrace aspa.Trace
+	// Verified is the route as ASPA verified it (VerificationPath).
+	Verified *types.Route
+	// ASPADefault is aspa-default-procedure as configured.
+	ASPADefault string
+
+	Posture types.PostureDerivation
+}
+
+// Trace validates route again against the current stores, without changing
+// it or counting it in any metric, and says how.
+func (e *Engine) Trace(route *types.Route) Trace {
+	var tr Trace
+	tr.ROV, tr.ASPA, _ = e.annotateInto(route, &tr)
+	tr.Posture = types.DerivePosture(tr.ROV.State, tr.ASPA.State)
+	tr.ASPADefault = e.aspaSelector.DefaultSetting()
+	return tr
+}
+
+// annotateInto is annotate, recording into tr unless it is nil. With tr
+// nil it is validation's path, counting in raven_aspa_validations_total;
+// with tr set (Trace) nothing is counted.
+func (e *Engine) annotateInto(route *types.Route, tr *Trace) (types.ROVResult, types.ASPAResult, types.SecurityPosture) {
 	// ROV
-	rovRes := e.validateROV(route)
+	var rovRes types.ROVResult
+	if tr == nil {
+		rovRes = e.validateROV(route)
+	} else {
+		rovRes = e.traceROV(route, tr)
+	}
 	if route.RIBType.IsAdjRIBOut() {
 		// An Adj-RIB-Out route is one the router sends, not one it
 		// received. ASPA verification (upstream or downstream) is defined
@@ -198,36 +249,56 @@ func (e *Engine) annotate(route *types.Route) (types.ROVResult, types.ASPAResult
 	// ASPA, with the procedure for the peer the route was learned from, on
 	// the path without the router's own AS in front (VerificationPath).
 	v, stripped := VerificationPath(route)
+	sel := e.selection(route, v)
 	var a types.ASPAResult
-	if route.RIBType == types.LocRIB {
-		a = e.validateLocRIB(v)
-	} else {
-		sel := e.aspaSelector.Select(route.PeerAddr, route.PeerASN)
+	if tr == nil {
 		a = e.aspaAnnotator.ValidateSelection(v, sel)
+	} else {
+		a, tr.ASPATrace = e.aspaAnnotator.TraceSelection(v, sel)
+		tr.ASPARun, tr.Verified = true, v
 	}
 	a.LeadingLocalASStripped = stripped
-	if int(a.Procedure) < 2 && int(a.ProcedureSource) < 3 && a.State != types.ASPANotEvaluated && int(a.State) < len(e.aspaCount[0][0]) {
+	if tr == nil && int(a.Procedure) < 2 && int(a.ProcedureSource) < 3 && a.State != types.ASPANotEvaluated && int(a.State) < len(e.aspaCount[0][0]) {
 		e.aspaCount[a.Procedure][a.ProcedureSource][a.State].Inc()
 	}
 	// Combined posture
 	return rovRes, a, types.ComputePosture(rovRes.State, a.State)
 }
 
-// validateLocRIB verifies a Loc-RIB route's AS_PATH, v being the route as
-// VerificationPath gives it. A Loc-RIB route has no neighbor address (RFC
-// 9069), so its procedure comes from the neighbor AS, the first AS of the
-// path: an aspa-peers asn entry, then aspa-default-procedure. The
-// neighbor-AS check does not apply.
+// traceROV is validateROV for Trace: against the covering VRPs and their
+// owner masks from one published index.
+func (e *Engine) traceROV(route *types.Route, tr *Trace) types.ROVResult {
+	if e.rovOff.Load() {
+		return rovNotEvaluated
+	}
+	var covering []types.VRP
+	var owners []uint64
+	if e.vrpStore != nil {
+		covering, owners = e.vrpStore.FindCoveringOwners(route.Prefix)
+	}
+	tr.ROVRun, tr.Covering, tr.CoveringOwners = true, covering, owners
+	tr.ROVExplanation = rov.ExplainCovering(route, covering)
+	return rov.ValidateCovering(route, covering)
+}
+
+// selection picks the ASPA procedure for route, v being route as
+// VerificationPath gives it.
 //
-// For a best path learned over iBGP the first AS is the neighbor of the
-// border router that learned it, not of this router; the procedure is chosen
-// for that AS all the same.
-func (e *Engine) validateLocRIB(v *types.Route) types.ASPAResult {
+// A Loc-RIB route has no neighbor address (RFC 9069), so its procedure
+// comes from the neighbor AS, the first AS of the verified path: an
+// aspa-peers asn entry, then aspa-default-procedure. The neighbor-AS check
+// does not apply. For a best path learned over iBGP the first AS is the
+// neighbor of the border router that learned it, not of this router; the
+// procedure is chosen for that AS all the same.
+func (e *Engine) selection(route, v *types.Route) aspa.Selection {
+	if route.RIBType != types.LocRIB {
+		return e.aspaSelector.Select(route.PeerAddr, route.PeerASN)
+	}
 	var neighbor uint32
 	if len(v.ASPath) > 0 {
 		neighbor = v.ASPath[0]
 	}
-	return e.aspaAnnotator.ValidateSelection(v, e.aspaSelector.SelectASN(neighbor))
+	return e.aspaSelector.SelectASN(neighbor)
 }
 
 // VerificationPath returns route as ASPA verifies it, and whether its

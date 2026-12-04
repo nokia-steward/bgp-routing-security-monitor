@@ -86,7 +86,7 @@ type ownedVRP struct {
 // NewVRPStore creates an empty VRP store.
 func NewVRPStore() *VRPStore {
 	s := &VRPStore{vrps: make(map[types.VRP]vrpEntry), extra: make(map[ownedVRP]uint32), nextOwner: int(Unowned) + 1}
-	s.idx.Store(newVRPIndex(nil, nil))
+	s.idx.Store(newVRPIndex(nil, nil, nil))
 	return s
 }
 
@@ -261,7 +261,7 @@ func (s *VRPStore) ReplaceAll(vrps []types.VRP, serial uint32, sessionID uint16)
 	s.sessionID = sessionID
 	s.mu.Unlock()
 
-	s.publish(newVRPIndex(distinct, order))
+	s.publish(newVRPIndex(distinct, order, nil)) // nil: all Unowned
 }
 
 // AddVRP adds a VRP as Unowned, once: adding it again changes nothing.
@@ -365,11 +365,20 @@ func (s *VRPStore) FindCovering(prefix netip.Prefix) []types.VRP {
 	return s.idx.Load().covering(prefix)
 }
 
+// FindCoveringOwners is FindCovering with each VRP's owner mask (bit o set:
+// owner o holds it), index for index. Both come from one published index, so
+// the masks are those of the set lookups see, mid-sync included: attribution
+// is exact. The VRP slice is shared and must not be modified; the mask slice
+// is the caller's. It allocates, so it is meant for explain, not validation.
+func (s *VRPStore) FindCoveringOwners(prefix netip.Prefix) ([]types.VRP, []uint64) {
+	return s.idx.Load().coveringWithOwners(prefix)
+}
+
 // All returns a copy of all distinct VRPs, in store order, including changes
 // not yet published. Used for diagnostics.
 func (s *VRPStore) All() []types.VRP {
 	s.mu.RLock()
-	vrps, order := s.collectLocked()
+	vrps, order, _ := s.collectLocked()
 	s.mu.RUnlock()
 	idx := make([]int, len(vrps))
 	for i := range idx {
@@ -383,16 +392,18 @@ func (s *VRPStore) All() []types.VRP {
 	return out
 }
 
-// collectLocked lists the VRP set and each VRP's store order, in no
-// particular order. The caller holds mu.
-func (s *VRPStore) collectLocked() ([]types.VRP, []uint64) {
+// collectLocked lists the VRP set, each VRP's store order and its owner
+// mask, in no particular order. The caller holds mu.
+func (s *VRPStore) collectLocked() ([]types.VRP, []uint64, []uint64) {
 	vrps := make([]types.VRP, 0, len(s.vrps))
 	order := make([]uint64, 0, len(s.vrps))
+	owners := make([]uint64, 0, len(s.vrps))
 	for v, e := range s.vrps {
 		vrps = append(vrps, v)
 		order = append(order, e.order)
+		owners = append(owners, e.owners)
 	}
-	return vrps, order
+	return vrps, order, owners
 }
 
 // Snapshot returns a copy of all VRPs for persistence.
@@ -413,9 +424,9 @@ func (s *VRPStore) RebuildIndex() {
 	s.buildMu.Lock()
 	defer s.buildMu.Unlock()
 	s.mu.RLock()
-	vrps, order := s.collectLocked()
+	vrps, order, owners := s.collectLocked()
 	s.mu.RUnlock()
-	s.publish(newVRPIndex(vrps, order))
+	s.publish(newVRPIndex(vrps, order, owners))
 }
 
 // publish makes idx the index lookups use. The caller holds buildMu.

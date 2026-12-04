@@ -26,6 +26,23 @@ the entries below.
   verifies the router's own AS that FRR puts first (see Fixed).
 
 ### Added
+- `raven explain --prefix <p>` and `GET /api/v1/routes/explain` say why each
+  route with a prefix has its ROV state, ASPA state and posture:
+  - **ROV:** the covering VRPs, each matched or not and why, and the
+    deciding VRP;
+  - **ASPA:** the AS_PATH as received and as verified, the procedure and
+    where it came from, every hop with the customer's providers, the
+    failing hop, the ramps and the ASPA gaps;
+  - **posture:** the matrix row;
+  - **provenance:** the RTR cache that supplied each deciding record, with
+    its serial and data age;
+  - **hints:** for example a default ASPA procedure on what may be a
+    provider session.
+
+  Routes are validated again against the current data, and a stored
+  annotation that differs is shown. Attribution is exact: the published VRP
+  index now carries each VRP's owner mask: about 29 MiB more heap for 1.04M
+  VRPs (the index grows from 108 to 137 MiB).
 - `raven config check` checks a config file the way `raven serve` loads it,
   without starting the daemon: it prints every unknown key as
   `file:line:column: path: unknown key`, then the first invalid value, and
@@ -112,6 +129,9 @@ the entries below.
   the running process's environment, and the Docker flag.
 
 ### Fixed
+- A route whose AS_PATH has an AS_SET had ASPA `Unverifiable` with no
+  `aspa_reason`. The reason now names the segment, for example
+  `not ASPA-verified: AS_PATH segment 2 is an AS_SET {64500 64501}`.
 - ASPA verified the hop into the monitored router itself on Adj-RIB-In routes
   from FRR 10.2, which puts the router's own AS first in the AS_PATHs it
   reports over BMP, pre- and post-policy. That hop, which the draft never

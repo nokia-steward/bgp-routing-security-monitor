@@ -210,7 +210,9 @@ type Server struct {
 	vrpStore *store.VRPStore
 	// rov explains listed routes' ROV (rov_vrps): the validation engine in
 	// raven serve, so that it is off while ROV is; nil without a VRP store.
-	rov       ROVExplainer
+	rov ROVExplainer
+	// explainer serves /api/v1/routes/explain; nil answers 501.
+	explainer RouteExplainer
 	log       *slog.Logger
 	version   string
 	startTime time.Time
@@ -271,6 +273,7 @@ func NewServer(table *routetable.Table, bmpListen *bmp.Listener, vrpStore *store
 		s.rov = annotatorExplainer{rov.NewAnnotator(vrpStore)}
 	}
 	s.mux.HandleFunc("/api/v1/routes", s.handleRoutes)
+	s.mux.HandleFunc("/api/v1/routes/explain", s.handleExplain)
 	s.mux.HandleFunc("/api/v1/peers", s.handlePeers)
 	s.mux.HandleFunc("/api/v1/status", s.handleStatus)
 	s.mux.HandleFunc("/api/v1/watch", s.handleWatch)

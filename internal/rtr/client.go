@@ -155,8 +155,12 @@ type Client struct {
 	// RecordsReceived.
 	received   atomic.Uint64
 	lastSerial atomic.Uint32 // serial, for Serial
-	readyOnce  sync.Once
-	ready      chan struct{}
+	// lastSerialChange is when an End of Data last brought a new serial
+	// (the first included), in Unix nanoseconds; 0 before any. For
+	// LastSerialChange.
+	lastSerialChange atomic.Int64
+	readyOnce        sync.Once
+	ready            chan struct{}
 
 	// negotiatedVersion is the version the next session opens at. It
 	// starts at configVersion and is lowered only when the cache rejects a
@@ -426,6 +430,27 @@ func (c *Client) RecordsReceived() uint64 { return c.received.Load() }
 // update and sync callbacks, the serial of the sync that called them. Safe
 // from any goroutine.
 func (c *Client) Serial() uint32 { return c.lastSerial.Load() }
+
+// CacheID identifies the cache in what RAVEN reports about it (explain's
+// cache_id). It is the configured address today; every reader goes through
+// this accessor, so a configured name can replace the address later (the
+// RP-health federation publishes slugs) without changing them.
+func (c *Client) CacheID() string { return c.address }
+
+// Owner is this client's owner in the shared VRP and ASPA stores: the bit
+// its records carry in the published VRP index's owner masks and the key of
+// its provider sets in the ASPA store.
+func (c *Client) Owner() store.Owner { return c.owner }
+
+// LastSerialChange is when an End of Data last brought a new serial, the
+// first sync included; zero before any sync.
+func (c *Client) LastSerialChange() time.Time {
+	ns := c.lastSerialChange.Load()
+	if ns == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns).UTC()
+}
 
 // SetReconnectBackoff sets the least and the most the client waits before
 // reconnecting after a session ends (5 s and 60 s by default), doubling in
@@ -1188,6 +1213,7 @@ func (c *Client) endOfData(sessionID uint16, eod endOfData) (faults map[uint16]i
 	metrics.RTRLastSync.WithLabelValues(c.address).Set(float64(now.Unix()))
 	if serialChanged {
 		metrics.RTRLastSerialChange.WithLabelValues(c.address).Set(float64(now.Unix()))
+		c.lastSerialChange.Store(now.UnixNano())
 	}
 
 	if c.expired {

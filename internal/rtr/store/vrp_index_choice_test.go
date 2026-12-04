@@ -20,7 +20,7 @@ type mapIndex struct {
 }
 
 func newMapIndex(vrps []types.VRP) *mapIndex {
-	keys, entries := buildEntries(vrps, nil)
+	keys, entries := buildEntries(vrps, nil, nil)
 	ix := &mapIndex{byPrefix: make(map[netip.Prefix]*covEntry, len(keys))}
 	var seen4, seen6 [129]bool
 	for i, p := range keys {
@@ -75,7 +75,7 @@ func BenchmarkCoveringIndex(b *testing.B) {
 		name  string
 		build func([]types.VRP) index
 	}{
-		{"bart", func(v []types.VRP) index { return newVRPIndex(v, nil) }},
+		{"bart", func(v []types.VRP) index { return newVRPIndex(v, nil, nil) }},
 		{"map", func(v []types.VRP) index { return newMapIndex(v) }},
 	}
 	for _, bl := range builders {
@@ -118,7 +118,7 @@ func TestIndexRetainedHeap(t *testing.T) {
 		return float64(int64(m1.HeapAlloc)-int64(m0.HeapAlloc)) / (1 << 20)
 	}
 	old := retained(func() any { r := newRefStore(); r.ReplaceAll(sy.VRPs); return r.byPrefix })
-	bt := retained(func() any { return newVRPIndex(sy.VRPs, nil) })
+	bt := retained(func() any { return newVRPIndex(sy.VRPs, nil, nil) })
 	mp := retained(func() any { return newMapIndex(sy.VRPs) })
 	t.Logf("retained heap for %d VRPs: old string-keyed %.0f MiB, BART %.0f MiB, map %.0f MiB (before any nested list is built)",
 		len(sy.VRPs), old, bt, mp)
@@ -135,7 +135,7 @@ func TestCoveringListSize(t *testing.T) {
 		t.Skip("builds a 750k-VRP index")
 	}
 	sy := synth()
-	keys, entries := buildEntries(sy.VRPs, nil)
+	keys, entries := buildEntries(sy.VRPs, nil, nil)
 	ix := &vrpIndex{}
 	for i, p := range keys {
 		ix.t.Insert(p, entries[i])

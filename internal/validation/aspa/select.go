@@ -15,6 +15,9 @@ type Selection struct {
 	// Only set when the neighbor's role is configured and is not a route
 	// server, whose clients' ASes lead the AS_PATH instead of its own.
 	NeighborCheck bool
+	// Role is the aspa-peers entry's neighbor-role, "" for the default.
+	// Explain names it.
+	Role string
 }
 
 // Selector picks the ASPA procedure for each route from its BMP peer:
@@ -24,6 +27,19 @@ type Selector struct {
 	byAddr map[netip.Addr]Selection
 	byASN  map[uint32]Selection
 	def    Selection
+	// defName is aspa-default-procedure as configured: "upstream",
+	// "downstream", "auto" or "" (unset), which def does not tell apart.
+	defName string
+}
+
+// DefaultSetting returns aspa-default-procedure as configured: "upstream",
+// "downstream", "auto", or "" when it is not set. Explain says which, since
+// "auto" and an unset value both select upstream today.
+func (s *Selector) DefaultSetting() string {
+	if s == nil {
+		return ""
+	}
+	return s.defName
 }
 
 // NewSelector builds a Selector from config that has passed config
@@ -31,9 +47,10 @@ type Selector struct {
 // BGP Roles yet.
 func NewSelector(defaultProcedure string, peers []config.ASPAPeer) *Selector {
 	s := &Selector{
-		byAddr: make(map[netip.Addr]Selection),
-		byASN:  make(map[uint32]Selection),
-		def:    Selection{Procedure: types.ASPAUpstream, Source: types.ASPASourceDefault},
+		byAddr:  make(map[netip.Addr]Selection),
+		byASN:   make(map[uint32]Selection),
+		def:     Selection{Procedure: types.ASPAUpstream, Source: types.ASPASourceDefault},
+		defName: defaultProcedure,
 	}
 	if defaultProcedure == "downstream" {
 		s.def.Procedure = types.ASPADownstream
@@ -42,6 +59,7 @@ func NewSelector(defaultProcedure string, peers []config.ASPAPeer) *Selector {
 		sel := Selection{
 			Procedure:     types.ASPAUpstream,
 			NeighborCheck: p.NeighborRole != "rs",
+			Role:          p.NeighborRole,
 		}
 		if p.NeighborRole == "provider" {
 			sel.Procedure = types.ASPADownstream

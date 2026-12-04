@@ -670,6 +670,10 @@ const (
 	ASPASourceDefault       ASPAProcedureSource = 0 // validation.aspa-default-procedure
 	ASPASourceConfigAddress ASPAProcedureSource = 1 // validation.aspa-peers entry by address
 	ASPASourceConfigASN     ASPAProcedureSource = 2 // validation.aspa-peers entry by asn
+	// Reserved, not selected yet: so that metrics and explain agree on the
+	// label set before peer groups and BGP Role arrive.
+	ASPASourcePeerGroup ASPAProcedureSource = 3 // a peer-groups entry
+	ASPASourceBGPRole   ASPAProcedureSource = 4 // the neighbor's BGP Role (RFC 9234)
 )
 
 func (s ASPAProcedureSource) String() string {
@@ -678,6 +682,10 @@ func (s ASPAProcedureSource) String() string {
 		return "config-address"
 	case ASPASourceConfigASN:
 		return "config-asn"
+	case ASPASourcePeerGroup:
+		return "peer-group"
+	case ASPASourceBGPRole:
+		return "bgp-role"
 	default:
 		return "default"
 	}
@@ -745,30 +753,55 @@ const (
 // NotEvaluated as NotFound. So a route leak still shows as path-suspect
 // with ROV switched off.
 func ComputePosture(rov ROVState, aspa ASPAState) SecurityPosture {
+	return DerivePosture(rov, aspa).Posture
+}
+
+// PostureDerivation is how DerivePosture reached a posture: the states it
+// used, after any substitution, and the matrix row that matched.
+type PostureDerivation struct {
+	Posture SecurityPosture
+	// ROV and ASPA are the states the matrix was read with. They differ
+	// from the inputs when a NotEvaluated was substituted.
+	ROV  ROVState
+	ASPA ASPAState
+	// ROVSubstituted and ASPASubstituted report the substitutions: ROV
+	// NotEvaluated read as NotFound, ASPA NotEvaluated read as Unknown.
+	ROVSubstituted, ASPASubstituted bool
+	// Row is the matrix row, 1 to 7, as the explain design numbers them:
+	// 1 ROV Invalid; 2 Valid/Valid; 3 Valid/Unknown or Unverifiable;
+	// 4 Valid/Invalid; 5 NotFound/Valid; 6 NotFound/Invalid;
+	// 7 NotFound/Unknown or Unverifiable.
+	Row int
+}
+
+// DerivePosture is ComputePosture with its working: the states read, the
+// substitutions, and the matrix row.
+func DerivePosture(rov ROVState, aspa ASPAState) PostureDerivation {
+	d := PostureDerivation{ROV: rov, ASPA: aspa}
 	if rov == ROVNotEvaluated {
-		rov = ROVNotFound // TODO(PR3): posture not-evaluated
+		d.ROV, d.ROVSubstituted = ROVNotFound, true // TODO(PR3): posture not-evaluated
 	}
 	if aspa == ASPANotEvaluated {
-		aspa = ASPAUnknown
-	}
-	if rov == ROVInvalid {
-		return PostureOriginInvalid
+		d.ASPA, d.ASPASubstituted = ASPAUnknown, true
 	}
 	switch {
-	case rov == ROVValid && aspa == ASPAValid:
-		return PostureSecured
-	case rov == ROVValid && (aspa == ASPAUnknown || aspa == ASPAUnverifiable):
-		return PostureOriginOnly
-	case rov == ROVValid && aspa == ASPAInvalid:
-		return PosturePathSuspect
-	case rov == ROVNotFound && aspa == ASPAValid:
-		return PosturePathOnly
-	case rov == ROVNotFound && aspa == ASPAInvalid:
-		return PosturePathSuspect
+	case d.ROV == ROVInvalid:
+		d.Posture, d.Row = PostureOriginInvalid, 1
+	case d.ROV == ROVValid && d.ASPA == ASPAValid:
+		d.Posture, d.Row = PostureSecured, 2
+	case d.ROV == ROVValid && (d.ASPA == ASPAUnknown || d.ASPA == ASPAUnverifiable):
+		d.Posture, d.Row = PostureOriginOnly, 3
+	case d.ROV == ROVValid && d.ASPA == ASPAInvalid:
+		d.Posture, d.Row = PosturePathSuspect, 4
+	case d.ROV == ROVNotFound && d.ASPA == ASPAValid:
+		d.Posture, d.Row = PosturePathOnly, 5
+	case d.ROV == ROVNotFound && d.ASPA == ASPAInvalid:
+		d.Posture, d.Row = PosturePathSuspect, 6
 	default:
 		// ROVNotFound + ASPAUnknown/Unverifiable
-		return PostureUnverified
+		d.Posture, d.Row = PostureUnverified, 7
 	}
+	return d
 }
 
 // FormatRD renders a Peer Distinguisher as a route distinguisher (RFC 4364

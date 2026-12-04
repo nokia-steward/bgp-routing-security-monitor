@@ -51,7 +51,7 @@ Router (BMP) → BMP Listener → routeCh channel → Validation Engine → Rout
 
 **`internal/server/`** — Orchestrates all goroutines (BMP listener, RTR clients, validation, metrics, API). Manages graceful shutdown on SIGTERM/SIGINT/SIGHUP (`server.ShutdownSignals`, which `raven rtr monitor` uses too).
 
-**`internal/api/`** — HTTP/JSON REST API. Endpoints: `/api/v1/status`, `/api/v1/routes`, `/api/v1/peers`, `/api/v1/watch` (streaming).
+**`internal/api/`** — HTTP/JSON REST API. Endpoints: `/api/v1/status`, `/api/v1/routes`, `/api/v1/routes/explain` (why a route has its annotations; built by `internal/explain`), `/api/v1/peers`, `/api/v1/watch` (streaming).
 
 **`internal/config/`** — YAML config with `RAVEN_*` env var overrides via Viper.
 

@@ -64,6 +64,7 @@ func init() {
 	rootCmd.AddCommand(statusCmd)
 	rootCmd.AddCommand(peersCmd)
 	rootCmd.AddCommand(routesCmd)
+	rootCmd.AddCommand(newExplainCmd(&addr))
 	rootCmd.AddCommand(validateCmd)
 	rootCmd.AddCommand(newWatchCmd(&addr))
 	rootCmd.AddCommand(newWhatIfCmd(&addr))

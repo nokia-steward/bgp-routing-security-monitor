@@ -21,6 +21,7 @@ import (
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/buildinfo"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/config"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/events"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/explain"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/external"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/external/ripestat"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/flowspec"
@@ -56,13 +57,15 @@ const otelShutdownTimeout = 5 * time.Second
 
 // Server is the top-level RAVEN daemon that owns all subsystems.
 type Server struct {
-	cfg         *config.Config
-	log         *slog.Logger
-	table       *routetable.Table
-	bmpListen   *bmp.Listener
-	vrpStore    *store.VRPStore
-	aspaStore   *store.ASPAStore
-	engine      *validation.Engine
+	cfg       *config.Config
+	log       *slog.Logger
+	table     *routetable.Table
+	bmpListen *bmp.Listener
+	vrpStore  *store.VRPStore
+	aspaStore *store.ASPAStore
+	engine    *validation.Engine
+	// rtrRegistry lists the RTR clients, for explain's cache attribution.
+	rtrRegistry *rtr.Registry
 	eventEngine *events.Engine
 	ingestCh    chan types.IngestEvent
 	demoMode    bool
@@ -235,6 +238,8 @@ func New(cfg *config.Config, log *slog.Logger) (*Server, error) {
 	srv.bmpListen.SetAllowedRouters(allowed)
 	srv.apiSrv = api.NewServer(table, srv.bmpListen, vrpStore, log, buildinfo.Version)
 	srv.apiSrv.SetROVExplainer(engine)
+	srv.rtrRegistry = &rtr.Registry{}
+	srv.apiSrv.SetExplainer(&explain.Builder{Engine: engine, ASPA: aspaStore, Caches: srv.rtrRegistry})
 
 	// Phase 2b: what-if + recommender
 	sim := whatif.NewSimulator(table)
@@ -360,6 +365,7 @@ func (s *Server) RunContext(parent context.Context) error {
 					return
 				}
 				s.wireRTRClient(client, addr)
+				s.rtrRegistry.Add(client)
 				// Signal server when first RTR sync completes
 				go func() {
 					<-client.Ready()

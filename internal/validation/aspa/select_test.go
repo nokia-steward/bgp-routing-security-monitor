@@ -31,26 +31,26 @@ func TestSelector_Precedence(t *testing.T) {
 			// The address entry wins over the ASN entry for the same peer.
 			name: "address beats asn",
 			addr: addrA, asn: 64500,
-			want: Selection{types.ASPAUpstream, types.ASPASourceConfigAddress, true},
+			want: Selection{types.ASPAUpstream, types.ASPASourceConfigAddress, true, "customer"},
 		},
 		{
 			// Another session of AS64500 without its own address entry gets
 			// the ASN-mapped role.
 			name: "asn entry for other session",
 			addr: addrB, asn: 64500,
-			want: Selection{types.ASPADownstream, types.ASPASourceConfigASN, true},
+			want: Selection{types.ASPADownstream, types.ASPASourceConfigASN, true, "provider"},
 		},
 		{
 			name: "unmapped peer uses default",
 			addr: addrB, asn: 64999,
-			want: Selection{types.ASPAUpstream, types.ASPASourceDefault, false},
+			want: Selection{types.ASPAUpstream, types.ASPASourceDefault, false, ""},
 		},
 		{
 			// IPv4-mapped config address matches BMP's 4-byte IPv4 address;
 			// rs never gets the neighbor-AS check.
 			name: "mapped address, rs role",
 			addr: netip.MustParseAddr("192.0.2.3"), asn: 64999,
-			want: Selection{types.ASPAUpstream, types.ASPASourceConfigAddress, false},
+			want: Selection{types.ASPAUpstream, types.ASPASourceConfigAddress, false, "rs"},
 		},
 	}
 	for _, tt := range tests {
@@ -64,11 +64,11 @@ func TestSelector_Precedence(t *testing.T) {
 
 func TestSelector_RolesAndDefaults(t *testing.T) {
 	for role, want := range map[string]Selection{
-		"provider":  {types.ASPADownstream, types.ASPASourceConfigASN, true},
-		"customer":  {types.ASPAUpstream, types.ASPASourceConfigASN, true},
-		"peer":      {types.ASPAUpstream, types.ASPASourceConfigASN, true},
-		"rs":        {types.ASPAUpstream, types.ASPASourceConfigASN, false},
-		"rs-client": {types.ASPAUpstream, types.ASPASourceConfigASN, true},
+		"provider":  {types.ASPADownstream, types.ASPASourceConfigASN, true, "provider"},
+		"customer":  {types.ASPAUpstream, types.ASPASourceConfigASN, true, "customer"},
+		"peer":      {types.ASPAUpstream, types.ASPASourceConfigASN, true, "peer"},
+		"rs":        {types.ASPAUpstream, types.ASPASourceConfigASN, false, "rs"},
+		"rs-client": {types.ASPAUpstream, types.ASPASourceConfigASN, true, "rs-client"},
 	} {
 		got := NewSelector("upstream", []config.ASPAPeer{{ASN: 1, NeighborRole: role}}).Select(addrA, 1)
 		if got != want {
