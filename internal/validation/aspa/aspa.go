@@ -4,6 +4,8 @@ package aspa
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/rtr/store"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
@@ -31,18 +33,69 @@ func (a *Annotator) Validate(route *types.Route) types.ASPAResult {
 // Prepend collapsing never changes the most recently added AS. Routes with an
 // empty AS_PATH or an unknown peer ASN skip the check.
 func (a *Annotator) ValidateSelection(route *types.Route, sel Selection) types.ASPAResult {
+	return a.validateSelection(route, sel, nil)
+}
+
+// Trace is how ValidateSelection reached its result, for raven explain. The
+// hops are the result's HopDetails: the first UpHops are the up-ramp walk
+// (§5.3, from the origin), the rest the down-ramp walk.
+type Trace struct {
+	Selection Selection
+	// NeighborCheckApplied reports that the neighbor-AS check ran (the
+	// selection asks for it, and the path and peer AS are known);
+	// NeighborCheckFailed that it made the route Invalid.
+	NeighborCheckApplied, NeighborCheckFailed bool
+	// Confed reports a confederation segment, ASSet the AS_SET segment,
+	// that made the route Unverifiable without a walk; ASSetIndex is that
+	// segment's 0-based position.
+	Confed     bool
+	ASSet      []uint32
+	ASSetIndex int
+	// Walked reports that the ramps were walked. Path is then
+	// COMPRESSED_AS_PATH in verification order, origin first, and N its
+	// length.
+	Walked bool
+	Path   []uint32
+	N      int
+	UpHops int
+	// The ramp lengths of §5.3. MaxDown and MinDown are set only for the
+	// downstream procedure (Downstream).
+	MaxUp, MinUp, MaxDown, MinDown int
+	Downstream                     bool
+}
+
+// TraceSelection is ValidateSelection, also returning how it got there. It
+// runs the same code, so the two cannot disagree.
+func (a *Annotator) TraceSelection(route *types.Route, sel Selection) (types.ASPAResult, Trace) {
+	tr := Trace{Selection: sel}
+	res := a.validateSelection(route, sel, &tr)
+	return res, tr
+}
+
+// validateSelection is ValidateSelection, recording into tr unless it is nil.
+func (a *Annotator) validateSelection(route *types.Route, sel Selection, tr *Trace) types.ASPAResult {
 	var res types.ASPAResult
+	check := sel.NeighborCheck && len(route.ASPath) > 0 && route.PeerASN != 0
 	if route.HasConfedSegment() {
 		res = confedResult(sel.Procedure)
-	} else if sel.NeighborCheck && len(route.ASPath) > 0 && route.PeerASN != 0 && route.ASPath[0] != route.PeerASN {
+		if tr != nil {
+			tr.Confed = true
+		}
+	} else if check && route.ASPath[0] != route.PeerASN {
 		res = types.ASPAResult{
 			State:     types.ASPAInvalid,
 			Procedure: sel.Procedure,
 			Reason: fmt.Sprintf("neighbor-AS check failed: first AS in AS_PATH is AS%d, peer is AS%d",
 				route.ASPath[0], route.PeerASN),
 		}
+		if tr != nil {
+			tr.NeighborCheckApplied, tr.NeighborCheckFailed = true, true
+		}
 	} else {
-		res = a.ValidateProcedure(route, sel.Procedure)
+		if tr != nil {
+			tr.NeighborCheckApplied = check
+		}
+		res = a.validateProcedure(route, sel.Procedure, tr)
 	}
 	res.ProcedureSource = sel.Source
 	return res
@@ -77,15 +130,41 @@ func (a *Annotator) ValidateSelection(route *types.Route, sel Selection) types.A
 // The neighbor-AS check (§5.4/§5.5 step 2) is not performed here; see
 // ValidateSelection.
 func (a *Annotator) ValidateProcedure(route *types.Route, proc types.ASPAProcedure) types.ASPAResult {
+	return a.validateProcedure(route, proc, nil)
+}
+
+// ASSetReason is the ASPA Reason on a route whose AS_PATH has an AS_SET:
+// Unverifiable, not verified. The draft (§5) has such a path Invalid; RAVEN
+// reports it apart.
+func ASSetReason(segment int, asns []uint32) string {
+	var b strings.Builder
+	for i, a := range asns {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(strconv.FormatUint(uint64(a), 10))
+	}
+	return fmt.Sprintf("not ASPA-verified: AS_PATH segment %d is an AS_SET {%s}", segment+1, b.String())
+}
+
+// validateProcedure is ValidateProcedure, recording into tr unless it is nil.
+func (a *Annotator) validateProcedure(route *types.Route, proc types.ASPAProcedure, tr *Trace) types.ASPAResult {
 	if route.HasConfedSegment() {
+		if tr != nil {
+			tr.Confed = true
+		}
 		return confedResult(proc)
 	}
 	// Check for AS_SET segments — unverifiable per the draft
-	for _, seg := range route.ASPathRaw {
+	for i, seg := range route.ASPathRaw {
 		if seg.Type == types.ASSegmentSet {
+			if tr != nil {
+				tr.ASSet, tr.ASSetIndex = seg.ASNs, i
+			}
 			return types.ASPAResult{
 				State:     types.ASPAUnverifiable,
 				Procedure: proc,
+				Reason:    ASSetReason(i, seg.ASNs),
 			}
 		}
 	}
@@ -121,13 +200,13 @@ func (a *Annotator) ValidateProcedure(route *types.Route, proc types.ASPAProcedu
 	}
 
 	result := types.ASPAResult{Procedure: proc}
+	maxDown, minDown := n, n // set by the down-ramp walk, downstream only
 
 	if proc == types.ASPADownstream {
 		// Down-ramp (§5.3): walk authorized(AS(J), AS(J-1)) from the neighbor.
 		// max_down_ramp is N-J+1 for the largest J that is "Not Provider+",
 		// min_down_ramp likewise for "No Attestation" or "Not Provider+"; N if
 		// none.
-		maxDown, minDown := n, n
 		for j := n; j > 1; j-- {
 			hop := a.checkHop(path[j-1], path[j-2])
 			hops = append(hops, hop)
@@ -160,6 +239,13 @@ func (a *Annotator) ValidateProcedure(route *types.Route, proc types.ASPAProcedu
 	}
 
 	result.HopDetails = hops
+	if tr != nil {
+		tr.Walked, tr.Path, tr.N, tr.UpHops = true, path, n, n-1
+		tr.MaxUp, tr.MinUp = maxUp, minUp
+		if proc == types.ASPADownstream {
+			tr.Downstream, tr.MaxDown, tr.MinDown = true, maxDown, minDown
+		}
+	}
 	return result
 }
 

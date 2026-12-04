@@ -177,6 +177,23 @@ func (s *ASPAStore) GetRecord(customerASN uint32) *ASPARecord {
 	return copy
 }
 
+// OwnerProviders returns each owner's own provider set for customerASN,
+// sorted, as copies: which cache holds which record, where GetRecord gives
+// only the union. Nil if no owner has a record for it.
+func (s *ASPAStore) OwnerProviders(customerASN uint32) map[Owner][]uint32 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	byOwner := s.owners[customerASN]
+	if len(byOwner) == 0 {
+		return nil
+	}
+	out := make(map[Owner][]uint32, len(byOwner))
+	for o, provs := range byOwner {
+		out[o] = slices.Clone(provs)
+	}
+	return out
+}
+
 // HasProvider returns true if providerASN is in customerASN's provider set.
 func (s *ASPAStore) HasProvider(customerASN, providerASN uint32) bool {
 	s.mu.RLock()

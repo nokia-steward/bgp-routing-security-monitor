@@ -38,7 +38,15 @@ func NewAnnotator(vrpStore *store.VRPStore) *Annotator {
 // the Reason says where it came from. If RAVEN does not know that AS the
 // route is NotFound (localASUnknownReason).
 func (a *Annotator) Validate(route *types.Route) types.ROVResult {
-	c := a.classify(route)
+	return ValidateCovering(route, a.vrpStore.FindCovering(route.Prefix))
+}
+
+// ValidateCovering is Validate against covering, the VRPs covering the
+// route's prefix as one published index gives them (FindCovering or
+// FindCoveringOwners). Explain uses it to validate and attribute from the
+// same index.
+func ValidateCovering(route *types.Route, covering []types.VRP) types.ROVResult {
+	c := classifyCovering(route, covering)
 	res := types.ROVResult{State: c.v.state, Code: c.v.code, MatchedVRPs: c.covering}
 	note := localOriginNotes[c.src]
 	switch c.v.code {
@@ -87,7 +95,12 @@ type Explanation struct {
 // covering VRPs by how they relate to it. Unlike Validate it allocates the
 // lists, so it is meant for the routes a query returns.
 func (a *Annotator) Explain(route *types.Route) Explanation {
-	c := a.classify(route)
+	return ExplainCovering(route, a.vrpStore.FindCovering(route.Prefix))
+}
+
+// ExplainCovering is Explain against covering (see ValidateCovering).
+func ExplainCovering(route *types.Route, covering []types.VRP) Explanation {
+	c := classifyCovering(route, covering)
 	e := Explanation{Code: c.v.code}
 	if c.v.vrp >= 0 {
 		e.Deciding, e.HasDeciding = c.covering[c.v.vrp], true
@@ -115,12 +128,12 @@ type classified struct {
 	covering []types.VRP
 }
 
-// classify works out route's verdict against the published VRP set. The
-// covering list is the store's, shared; it is looked up even for a route
-// whose origin is not known, for Explain.
-func (a *Annotator) classify(route *types.Route) classified {
+// classifyCovering works out route's verdict against covering, its covering
+// VRPs from the published VRP set. The list is the store's, shared; it is
+// looked up even for a route whose origin is not known, for Explain.
+func classifyCovering(route *types.Route, covering []types.VRP) classified {
 	origin, src := route.OriginAS()
-	c := classified{origin: origin, src: src, covering: a.vrpStore.FindCovering(route.Prefix)}
+	c := classified{origin: origin, src: src, covering: covering}
 	switch {
 	case len(c.covering) == 0 || (origin == 0 && src != types.OriginNone):
 		c.v = verdict{types.ROVNotFound, types.ROVReasonNotFound, -1}

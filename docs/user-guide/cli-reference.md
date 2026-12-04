@@ -550,7 +550,7 @@ above, from `raven routes --rib loc-rib --format json`:
 | `aspa` | `Valid`, `Invalid`, `Unknown` or `Unverifiable`; `NotEvaluated` with `validation.aspa: false` (`aspa_reason` `ASPA disabled`) |
 | `aspa_procedure` | `upstream` or `downstream` |
 | `aspa_procedure_source` | `config-address`, `config-asn` or `default` |
-| `aspa_reason` | Why ASPA reached its result when no hop explains it: the neighbor-AS check failed; or RAVEN did not verify the route because it is an Adj-RIB-Out route, its AS_PATH has confederation segments or is empty, RAVEN has no ASPA data yet (`no ASPA data (no RTR v2 session)`) or ASPA is disabled (`ASPA disabled`). Omitted otherwise |
+| `aspa_reason` | Why ASPA reached its result when no hop explains it: the neighbor-AS check failed; or RAVEN did not verify the route because it is an Adj-RIB-Out route, its AS_PATH has confederation segments, an AS_SET (`not ASPA-verified: AS_PATH segment 2 is an AS_SET {64500 64501}`) or is empty, RAVEN has no ASPA data yet (`no ASPA data (no RTR v2 session)`) or ASPA is disabled (`ASPA disabled`). Omitted otherwise |
 | `aspa_failing_hop` | `{customer_asn, provider_asn}`: the hop that made ASPA `Invalid`. Omitted when no hop failed |
 | `posture` | The combined [security posture](security-postures.md) |
 | `timestamp` | When the monitored router received the route, from the BMP per-peer header, in RFC 3339 UTC. If the router sends a zero timestamp, RAVEN uses the time it received the BMP message instead |
@@ -594,6 +594,94 @@ your router's table, which is what you need to judge impact. The router
 decides what it puts in this field, and a router that sends 0 gets RAVEN's
 receive time instead; compare a few routes against the router's own
 "received" time before you rely on it for route age.
+
+---
+
+## raven explain
+
+Explain why a route has its ROV state, ASPA state and posture: the covering
+VRPs and which one decided, the ASPA procedure and where it came from, every
+hop with the customer's providers, the failing hop and the ramps that
+decided, the posture's matrix row, and which RTR cache supplied the deciding
+data, with its serial and data age.
+
+```bash
+raven explain --prefix <prefix> [--peer <addr>] [--router <name|addr>] [--rib <ribs>] [--format table|json]
+```
+
+| Flag | Meaning |
+|---|---|
+| `--prefix` | The prefix, matched exactly (required) |
+| `--peer`, `--router`, `--rib` | Filter as on `raven routes`; the default view is the same (Adj-RIB-In pre-policy and Loc-RIB) |
+| `--format` | `table` (default) or `json`, the answer of `/api/v1/routes/explain` |
+
+There is one section per matching route: a prefix heard from three peers has
+three. RAVEN validates each route again against the current RPKI data. If the
+stored annotation differs, because revalidation after an RTR update has not
+reached the route yet, the section says so and shows the stored states. A
+prefix with no route exits 1.
+
+The lab's route leak:
+
+```text
+$ raven explain --prefix 145.102.136.0/22
+145.102.136.0/22   peer 10.0.0.1 (AS65000)   router edge (172.20.20.2)   adj-rib-in-pre
+  AS_PATH 65001 65000 1199   origin AS1199   next hop 10.0.0.1   received 2026-12-02T20:30:44Z
+  evaluated 2026-12-02T20:30:52.782138817Z against current RPKI data; matches the stored annotation
+
+  POSTURE  path-suspect      row 4: ROV Valid x ASPA Invalid -> path-suspect
+
+  1 rov   Valid     valid: matches VRP {145.102.136.0/22, AS1199, /22}
+          origin      AS1199, last AS of AS_PATH
+          covering    2 VRPs
+            145.102.0.0/16     max /24   AS1103   as_mismatch              localhost:3323
+            145.102.136.0/22   max /22   AS1199   matched       DECIDING   localhost:3323
+          data        localhost:3323  serial 0  RTR v2  last serial change 2026-12-02T20:30:27.599523621Z  age 25s  (deciding_vrp)
+
+  2 aspa  Invalid   hop_not_authorized: hop AS1199 -> AS65000: AS65000 is not among AS1199's providers
+          procedure   upstream   from the default: validation.aspa-default-procedure: upstream; no aspa-peers entry for 10.0.0.1 or AS65000
+          hint        no aspa-peers entry for 10.0.0.1; if it is a provider, set neighbor-role: provider
+          neighbor-AS check  not configured: only an aspa-peers entry with a neighbor-role other than rs enables it
+          received    65001 65000 1199
+          verified    65000 1199   N=2
+          note        leading AS65001 stripped: router's own AS, FRR BMP encoding
+          hops  ramp  customer  provider  result         customer's providers  
+                up    AS1199    AS65000   NotAuthorized  AS1103                <- FAILING
+          ramps       max_up_ramp 1 < N 2 -> Invalid
+          data        localhost:3323  serial 0  RTR v2  last serial change 2026-12-02T20:30:27.599523621Z  age 25s  (aspa:AS1199)
+```
+
+- **`received` and `verified`.** These are the AS_PATH as the router
+  reported it and as ASPA verified it. The note says why they differ: FRR puts
+  the router's own AS first in what it sends over BMP, and RAVEN removes it
+  before verifying.
+- **`procedure … from the default`.** No `validation.aspa-peers` entry
+  matched the peer. The `hint` line follows: a session to a provider needs
+  `neighbor-role: provider` (downstream verification), and verifying it
+  upstream can report a route leak where there is none, or miss one.
+- **`hops`.** One line per customer→provider check: the ramp (`up` from the
+  origin, `down` from the neighbor for downstream verification), the result,
+  and for `NotAuthorized` the providers the customer's ASPA does list.
+  `<- ASPA gap` marks a customer with no ASPA object; the `gaps` line counts
+  them.
+- **`ramps`.** The draft's §5.3 ramp lengths, and the test that decided the
+  state.
+- **`data`.** The RTR cache holding the deciding record, its serial, when its
+  serial last changed, and the data's age.
+  - Attribution is exact. RAVEN records which cache holds each VRP and ASPA
+    record, and reads that from the same published data it validated with.
+  - `absence` means the cache holds no covering VRP; `absence:AS<n>` means it
+    holds no ASPA for that AS.
+
+The JSON has the same content, and its timestamp and duration fields use the
+units of the [NDJSON v1 contract](../reference/telemetry-ndjson.md):
+
+- the response is `{schema_version, evaluated_at, routes}`;
+- each route is `{route, checks, posture, hints, stored}`;
+- each check is `{kind, name, source, state, verdict, reason_code, reason,
+  provenance}`, plus a `rov` or `aspa` detail keyed by its kind;
+- each provenance cache is `{cache_id, serial, last_serial_change_at,
+  data_age_ns, rtr_version, supplied}`.
 
 ---
 

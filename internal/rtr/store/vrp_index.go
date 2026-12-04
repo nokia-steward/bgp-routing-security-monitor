@@ -21,9 +21,15 @@ import (
 // modified after that, so lookups share these slices without copying and
 // without holding a lock once they have them.
 type covEntry struct {
-	own    []types.VRP
-	parent *covEntry
-	full   atomic.Pointer[[]types.VRP]
+	own []types.VRP
+	// ownMask[i] is the owner mask of own[i] (bit o set: owner o holds it)
+	// as of the set the index was built from, so attribution reads what
+	// validation saw, even while a sync is still building the next set.
+	// With its slice header it costs about 29 bytes per VRP, since most
+	// prefixes have one VRP: 29 MiB at 1.04M VRPs.
+	ownMask []uint64
+	parent  *covEntry
+	full    atomic.Pointer[[]types.VRP]
 }
 
 // covering returns the VRPs covering any prefix whose longest covering VRP
@@ -54,15 +60,33 @@ func (e *covEntry) covering() []types.VRP {
 	return l
 }
 
+// coveringOwners returns the owner masks of covering's VRPs, index for
+// index. It builds the list on every call: it serves explain, not
+// validation.
+func (e *covEntry) coveringOwners() []uint64 {
+	var chain [129]*covEntry
+	n, total := 0, 0
+	for c := e; c != nil; c = c.parent {
+		chain[n] = c
+		n++
+		total += len(c.own)
+	}
+	l := make([]uint64, 0, total)
+	for i := n - 1; i >= 0; i-- {
+		l = append(l, chain[i].ownMask...)
+	}
+	return l
+}
+
 // buildEntries groups the VRPs by prefix and links each prefix to its nearest
 // ancestor. It returns the prefixes and their entries. order gives each VRP's
 // place in store order, which orders a prefix's VRPs; nil means vrps is in
-// store order.
+// store order. owners gives each VRP's owner mask; nil means Unowned for all.
 //
 // Only masked VRP prefixes are indexed. Lookups are by masked prefix, so a VRP
 // whose prefix has host bits set never covered anything; it never did with
 // the string-keyed index either.
-func buildEntries(vrps []types.VRP, order []uint64) ([]netip.Prefix, []*covEntry) {
+func buildEntries(vrps []types.VRP, order, owners []uint64) ([]netip.Prefix, []*covEntry) {
 	// Sort compact keys rather than the VRPs, or indices into them: the
 	// comparisons then read contiguous memory, which is most of the cost.
 	type sortKey struct {
@@ -136,8 +160,13 @@ func buildEntries(vrps []types.VRP, order []uint64) ([]netip.Prefix, []*covEntry
 		// shared array: routes keep the slices FindCovering returns, and a
 		// window would keep that whole array alive as long as any did.
 		e.own = make([]types.VRP, j-i)
+		e.ownMask = make([]uint64, j-i)
 		for k := i; k < j; k++ {
 			e.own[k-i] = vrps[sk[k].idx]
+			e.ownMask[k-i] = uint64(1) << Unowned
+			if owners != nil {
+				e.ownMask[k-i] = owners[sk[k].idx]
+			}
 		}
 		if len(stack) > 0 {
 			e.parent = entries[stack[len(stack)-1]]
@@ -156,8 +185,8 @@ type vrpIndex struct {
 	t bart.Table[*covEntry]
 }
 
-func newVRPIndex(vrps []types.VRP, order []uint64) *vrpIndex {
-	keys, entries := buildEntries(vrps, order)
+func newVRPIndex(vrps []types.VRP, order, owners []uint64) *vrpIndex {
+	keys, entries := buildEntries(vrps, order, owners)
 	ix := &vrpIndex{}
 	for i, p := range keys {
 		ix.t.Insert(p, entries[i])
@@ -177,4 +206,17 @@ func (ix *vrpIndex) covering(prefix netip.Prefix) []types.VRP {
 		return nil
 	}
 	return e.covering()
+}
+
+// coveringWithOwners is covering with each VRP's owner mask, index for
+// index, both from this one index.
+func (ix *vrpIndex) coveringWithOwners(prefix netip.Prefix) ([]types.VRP, []uint64) {
+	if !prefix.IsValid() {
+		return nil, nil
+	}
+	_, e, ok := ix.t.LookupPrefixLPM(prefix)
+	if !ok {
+		return nil, nil
+	}
+	return e.covering(), e.coveringOwners()
 }

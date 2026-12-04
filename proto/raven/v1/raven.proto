@@ -4,6 +4,8 @@ package raven.v1;
 
 option go_package = "github.com/nokia-steward/bgp-routing-security-monitor/gen/raven/v1;ravenv1";
 
+import "google/protobuf/timestamp.proto";
+
 // ─── Services ───
 
 service RouteService {
@@ -15,6 +17,11 @@ service RouteService {
 
   // Stream validation state changes in real time.
   rpc WatchRoutes(WatchRoutesRequest) returns (stream WatchRoutesResponse);
+
+  // Why each route with a prefix has its ROV state, ASPA state and posture.
+  // REST: GET /api/v1/routes/explain, with RouteFilter's parameters; the
+  // prefix is required and matches exactly. See design/explain.md.
+  rpc ExplainRoute(ExplainRouteRequest) returns (ExplainRouteResponse);
 }
 
 service StatusService {
@@ -238,4 +245,169 @@ message AuditRouterResponse {
   repeated OffenderEntry top_offenders = 8;
   repeated string recommendations = 9;
   string rib = 10; // the one RIB audited
+}
+
+// ─── ExplainRoute ───
+// The REST JSON is written by internal/explain and uses these field names.
+// One difference from protojson: data_age_ns is an int64, which protojson
+// renders as a JSON string; the REST JSON has an integer, as the NDJSON v1
+// contract does.
+
+message ExplainRouteRequest {
+  RouteFilter filter = 1; // prefix required; match must be exact or empty
+}
+
+message ExplainRouteResponse {
+  uint32 schema_version = 1;                       // 1
+  google.protobuf.Timestamp evaluated_at = 2;      // RFC 3339, UTC
+  repeated RouteExplanation routes = 3;
+}
+
+message RouteExplanation {
+  ExplainRouteRef route = 1;
+  repeated Check checks = 2;              // in evaluation order
+  PostureDerivation posture = 3;
+  repeated Hint hints = 4;
+  StoredAnnotation stored = 5;            // set only when it differs from checks
+}
+
+message ExplainRouteRef {
+  string prefix = 1;
+  string router = 2;
+  string router_name = 3;
+  string peer_distinguisher = 4;
+  string peer_type = 5;
+  string peer = 6;
+  uint32 peer_asn = 7;
+  uint32 path_id = 8;
+  string rib = 9;
+  uint32 origin_asn = 10;
+  repeated uint32 as_path = 11;           // as received
+  string next_hop = 12;
+  string timestamp = 13;
+}
+
+// A check's kind selects its detail (the oneof member, named by the kind);
+// its name identifies the instance: equal to the kind for rov and aspa,
+// later for example "rule:default-not-in-grt".
+message Check {
+  string kind = 1;                        // "rov", "aspa"; later "rule"
+  string name = 2;
+  string source = 3;                      // "rpki"
+  string state = 4;                       // the kind's states; "NotEvaluated" for all
+  string verdict = 5;                     // pass | fail | inconclusive | not_evaluated
+  string reason_code = 6;
+  string reason = 7;
+  Provenance provenance = 8;
+  oneof detail {
+    ROVCheckDetail rov = 20;
+    ASPACheckDetail aspa = 21;
+  }
+}
+
+message Provenance {
+  string attribution = 1;                 // "per-cache"
+  repeated CacheData caches = 2;
+  repeated string unattributed = 3;       // evidence no RTR cache put in the stores
+}
+
+// Field names shared with the planned RP-health summary format.
+message CacheData {
+  string cache_id = 1;                    // rtr.caches[].address today, read via Client.CacheID
+  uint32 serial = 2;
+  google.protobuf.Timestamp last_serial_change_at = 3;
+  int64 data_age_ns = 4;                  // REST JSON: an integer
+  uint32 rtr_version = 5;
+  repeated string supplied = 6;           // deciding_vrp, aspa:AS<n>, absence, absence:AS<n>, no_aspa_session
+}
+
+message Hint {
+  string code = 1;                        // e.g. aspa_default_procedure
+  string text = 2;
+}
+
+message PostureDerivation {
+  string posture = 1;
+  map<string, string> inputs = 2;         // check kind -> state read, after substitution
+  repeated Substitution substitutions = 3;
+  uint32 row = 4;                         // 1..7
+  string rule = 5;
+}
+
+message Substitution {
+  string check = 1;
+  string state = 2;
+  string counted_as = 3;
+}
+
+message StoredAnnotation {
+  string rov = 1;
+  string aspa = 2;
+  string posture = 3;
+  ExplainHop aspa_failing_hop = 4;
+}
+
+message ROVCheckDetail {
+  uint32 origin_asn = 1;
+  string origin_source = 2;               // as_path | none_as_set | local_as | local_confed_id | confed_id | confed_member
+  uint32 prefix_length = 3;
+  repeated VRPOutcome covering_vrps = 4;  // at most 64
+  uint32 covering_count = 5;
+  VRPOutcome deciding_vrp = 6;
+}
+
+message VRPOutcome {
+  string prefix = 1;
+  uint32 asn = 2;
+  uint32 max_length = 3;
+  string match = 4;                       // matched | as_mismatch | max_length_exceeded
+  bool deciding = 5;
+  repeated string caches = 6;
+}
+
+message ASPACheckDetail {
+  string procedure = 1;                   // upstream | downstream; empty when ASPA did not run
+  ProcedureSource procedure_source = 2;
+  NeighborCheck neighbor_check = 3;
+  repeated uint32 as_path_received = 4;
+  repeated uint32 as_path_verified = 5;
+  repeated string path_notes = 6;
+  uint32 n = 7;
+  repeated ExplainHop hops = 8;
+  Ramps ramps = 9;
+  ExplainHop failing_hop = 10;
+  repeated ASPAGap aspa_gaps = 11;
+}
+
+message ProcedureSource {
+  string kind = 1;                        // config-address | config-asn | peer-group | bgp-role | default
+  string detail = 2;
+}
+
+message NeighborCheck {
+  bool applied = 1;
+  bool passed = 2;
+  string reason = 3;
+}
+
+message ExplainHop {
+  string ramp = 1;                        // up | down
+  uint32 customer_asn = 2;
+  uint32 provider_asn = 3;
+  string authorization = 4;               // Authorized | NotAuthorized | NoASPA
+  repeated uint32 customer_providers = 5;
+  repeated string caches = 6;
+}
+
+message Ramps {
+  uint32 max_up_ramp = 1;
+  uint32 min_up_ramp = 2;
+  optional uint32 max_down_ramp = 3;      // downstream only
+  optional uint32 min_down_ramp = 4;
+  string test = 5;
+}
+
+message ASPAGap {
+  uint32 customer_asn = 1;
+  uint32 hops = 2;
 }
