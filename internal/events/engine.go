@@ -176,9 +176,10 @@ func (e *Engine) match(event Event) []bool {
 // whatever else it changes, and only counts and samples are kept. Not safe
 // for concurrent use; one goroutine (raven serve's ingest loop) owns it.
 type RTRBatch struct {
-	e      *Engine
-	caches []string
-	serial uint32
+	e         *Engine
+	caches    []string
+	serial    uint32
+	updateIDs []string
 
 	events  []Event
 	all     bulkCounter // every change
@@ -227,6 +228,10 @@ func (e *Engine) NewRTRBatch(caches []string, serial uint32) *RTRBatch {
 		matched: make([]bool, len(e.rules)),
 	}
 }
+
+// SetUpdateIDs sets the update_ids of the RTR updates the batch's pass
+// covers, which its rtr_bulk_change event carries.
+func (b *RTRBatch) SetUpdateIDs(ids []string) { b.updateIDs = ids }
 
 // Add adds one route's RTR-driven change. ev's Source and Serial are set
 // here. Every change counts in Changes; one that matches no rule with an
@@ -291,6 +296,7 @@ func (b *RTRBatch) Flush(emit func(Event)) *Event {
 		CacheName: strings.Join(b.caches, ","),
 		Source:    SourceRTR,
 		Serial:    b.serial,
+		UpdateIDs: b.updateIDs,
 		Bulk: &BulkChange{
 			Threshold:  th,
 			Changes:    b.all.counts(),

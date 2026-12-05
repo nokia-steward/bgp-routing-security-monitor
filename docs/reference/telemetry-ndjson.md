@@ -129,6 +129,8 @@ they are 0, and have no `vrp_added`, `vrp_removed`, `aspa_added`,
 | `sync_duration_ns` | integer | always, 0 included | Nanoseconds from sending the query to receiving End of Data |
 | `interval_since_ns` | integer | absent on the first sync of the process | Nanoseconds since the previous sync's End of Data in this process, across sessions. The anomaly detector no longer scores it: the cache's End of Data refresh decides how soon the next poll comes (see [Statistics](#statistics)) |
 | `data_fingerprint` | string | always (absent in files from older releases) | The cache's data set (VRPs and ASPA records) after the sync, as an order-independent fingerprint: 32 hex digits, equal for equal sets whatever order or session they came in. See [Data staleness](#data-staleness) |
+| `session_id` | integer | always (absent in files from older releases) | RTR session ID of the End of Data |
+| `update_id` | string | always (absent in files from older releases) | The update whose data the sync holds: `<cache>/<session_id>/<serial>`. A sync that brought nothing new has the update_id of the one that did. `raven serve` names updates the same way in `GET /api/v1/rtr/impact` and in its events' `update_ids` |
 
 ```json
 {"timestamp":"2026-11-11T21:06:49.089760506Z","cache":"rtr.example.net:3323","event_type":"sync","schema_version":1,"sync_type":"full","serial_changed":true,"proto_version":1,"serial":0,"vrp_total":0,"vrp_announced":0,"vrp_withdrawn":0,"vrp_added":0,"vrp_removed":0,"aspa_total":0,"aspa_announced":0,"aspa_withdrawn":0,"aspa_added":0,"aspa_removed":0,"sync_duration_ns":318784}
@@ -314,6 +316,7 @@ metrics are far outside this cache's normal (statistical). Full syncs are never 
 | `severity` | string | always | `high`: every structural anomaly, and a statistical one past the hard threshold. `medium`: a correlated trip (two or more metrics past the soft threshold) |
 | `z_scores` | object | statistical | For each metric at or above its soft threshold, its modified z-score (unitless; the scale is the window's MAD with a minimum spread, see the detector). Keys are [statistics](#statistics) |
 | `raw` | object | statistical | Every metric's value in the flagged sync: nanoseconds for `*_ns`, counts otherwise. Keys are [statistics](#statistics). `serial_change_interval_ns` only on a sync that changed the serial, after an earlier one in the same session |
+| `update_id` | string | statistical, `data_stale`, `data_regressed` | The update of the sync the anomaly was found in, or whose data the stale or regressed record observed |
 
 ```json
 {"timestamp":"2026-11-11T21:06:49.097425939Z","cache":"rtr.example.net:3323","event_type":"anomaly","schema_version":1,"category":"statistical","trigger":"vrp_announced","severity":"high","z_scores":{"vrp_announced":808.0509999999999},"raw":{"aspa_announced":1,"aspa_withdrawn":1,"sync_duration_ns":1897959,"vrp_announced":1200,"vrp_withdrawn":3}}
@@ -352,6 +355,7 @@ never one per sync, and a structural `anomaly` (`data_stale`) comes with it.
 
 | Field | Type | Presence | Meaning |
 |---|---|---|---|
+| `update_id` | string | when known (absent in files from older releases) | The update whose data the record observed: `<cache>/<session_id>/<serial>`, as `raven serve` names it in `GET /api/v1/rtr/impact` and its events' `update_ids` |
 | `serial` | integer | always | The serial at detection, for information |
 | `last_change` | string | always | When the current set became current. For a return to earlier data, when that set was first current |
 | `gap_ns` | integer | always | Nanoseconds from `last_change` to this record |
@@ -373,6 +377,7 @@ does not end an episode.
 
 | Field | Type | Presence | Meaning |
 |---|---|---|---|
+| `update_id` | string | when known (absent in files from older releases) | The update whose data the record observed: `<cache>/<session_id>/<serial>`, as `raven serve` names it in `GET /api/v1/rtr/impact` and its events' `update_ids` |
 | `stale_since` | string | always | When the `stale` record was written |
 | `duration_ns` | integer | always | Nanoseconds from `stale_since` to this record |
 | `last_change` | string | always | When the stale data became current |
@@ -394,6 +399,7 @@ after a reconnect (to a lagging anycast node, say). A structural `anomaly`
 
 | Field | Type | Presence | Meaning |
 |---|---|---|---|
+| `update_id` | string | when known (absent in files from older releases) | The update whose data the record observed: `<cache>/<session_id>/<serial>`, as `raven serve` names it in `GET /api/v1/rtr/impact` and its events' `update_ids` |
 | `serial_before`, `serial_after` | integer | always | The serial before this sync, and this sync's |
 | `sync_type` | string | always | `incremental` inside a session, `full` after a reconnect or Cache Reset |
 | `data_fingerprint` | string | always | The earlier set's fingerprint. When replaying records from before `data_fingerprint`, a stand-in of serial and totals |

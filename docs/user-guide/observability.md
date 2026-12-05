@@ -156,6 +156,12 @@ raven_rtr_disconnects_total{cache="localhost:3323", reason="eof"}  # RTR session
 raven_rtr_data_age_seconds{cache="localhost:3323"}            # How long the cache's current data set has been current, whatever its serial
 raven_rtr_stale{cache="localhost:3323", cache_state="connected"}  # 1 while the data has gone unchanged longer than the cache's threshold (cache_state: connected or disconnected)
 raven_rtr_data_regressions_total{cache="localhost:3323"}      # Syncs that returned to a data set the cache served earlier
+raven_rtr_updates_total{cache="localhost:3323", sync_type="incremental"}  # RTR updates that changed the cache's data (sync_type: incremental, full, none: an aspa_availability pass)
+raven_rtr_update_records_total{cache="localhost:3323", kind="vrp", op="withdrawn"}  # Records updates changed at their cache (vrp: announced, withdrawn; aspa: added, changed, removed)
+raven_rtr_update_masked_records_total{cache="localhost:3323", kind="vrp_withdrawn"}  # Changes another cache masked (vrp_withdrawn, vrp_announced, aspa)
+raven_rtr_update_route_transitions_total{cache="localhost:3323", dimension="rov", from="valid", to="not_found"}  # Routes updates moved, by transition
+raven_rtr_update_route_classes_total{cache="localhost:3323", class="coverage_lost"}  # Routes updates moved, by class (coverage_lost, newly_invalid, coverage_gained, invalid_cleared)
+raven_rtr_update_routes_changed_bucket{cache="localhost:3323", le="100"}  # Routes each update moved (histogram)
 ```
 
 `reason` is the same set `raven rtr monitor` writes as `disconnect_reason`:
@@ -270,6 +276,26 @@ real cases.
 cache serving frozen data from one RAVEN cannot reach. `raven_rtr_data_age_seconds` is
 there for the annotation and for dashboards: raw age is no alert by itself,
 because how long data normally goes unchanged differs from cache to cache.
+
+#### RTR update impact
+
+The `raven_rtr_update_*` metrics count what each RTR update did, by cache
+(the same label as every `raven_rtr_*` metric; its value is the cache_id).
+Every other label comes from a fixed set, so a cache has at most 76 counter
+series (62 of them transitions, created on first use) and one histogram;
+prefixes and ASNs are never labels. Full syncs count too, labelled
+`sync_type="full"`: a reset moves routes as much as anything, even though
+the anomaly detector does not evaluate it. `raven rtr impact` shows which
+records and routes are behind a count.
+
+```yaml
+- alert: RavenRTRUpdateLostCoverage
+  expr: increase(raven_rtr_update_route_classes_total{class="coverage_lost"}[15m]) > 100
+  labels:
+    severity: warning
+  annotations:
+    summary: "An RTR update from {{ $labels.cache }} took ROA or ASPA coverage from many routes"
+```
 
 #### ASPA verification
 

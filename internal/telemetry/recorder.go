@@ -93,6 +93,7 @@ type anomalyRecord struct {
 	Severity      string             `json:"severity"`
 	ZScores       map[string]float64 `json:"z_scores,omitempty"`
 	Raw           map[string]float64 `json:"raw,omitempty"`
+	UpdateID      string             `json:"update_id,omitempty"`
 }
 
 // RecordAnomaly writes ev as an NDJSON "anomaly" record to the same sink as
@@ -114,6 +115,7 @@ func (r *Recorder) RecordAnomaly(ev *AnomalyEvent) {
 		Severity:      ev.Severity,
 		ZScores:       ev.ZScores,
 		Raw:           ev.Raw,
+		UpdateID:      ev.UpdateID,
 	}
 
 	r.mu.Lock()
@@ -184,6 +186,7 @@ type staleRecord struct {
 	GapsLearned        int           `json:"gaps_learned"`
 	Scope              string        `json:"scope,omitempty"`
 	CacheState         string        `json:"cache_state"`
+	UpdateID           string        `json:"update_id,omitempty"`
 }
 
 type staleResolvedRecord struct {
@@ -203,6 +206,7 @@ type staleResolvedRecord struct {
 	VRPRemoved    int           `json:"vrp_removed"`
 	ASPAAdded     int           `json:"aspa_added"`
 	ASPARemoved   int           `json:"aspa_removed"`
+	UpdateID      string        `json:"update_id,omitempty"`
 }
 
 type dataRegressedRecord struct {
@@ -217,6 +221,7 @@ type dataRegressedRecord struct {
 	FirstCurrent    time.Time     `json:"first_current"`
 	LastCurrent     time.Time     `json:"last_current"`
 	AgoNS           time.Duration `json:"ago_ns"`
+	UpdateID        string        `json:"update_id,omitempty"`
 }
 
 // dataRecord returns ev's NDJSON record.
@@ -225,21 +230,21 @@ func dataRecord(ev DataEvent) any {
 	switch ev.Kind {
 	case DataStale:
 		return staleRecord{
-			Timestamp: ts, Cache: ev.Cache, EventType: string(ev.Kind), SchemaVersion: NDJSONSchemaVersion,
+			Timestamp: ts, Cache: ev.Cache, EventType: string(ev.Kind), SchemaVersion: NDJSONSchemaVersion, UpdateID: ev.UpdateID,
 			Serial: ev.Serial, LastChange: ev.LastChange.UTC(), GapNS: ev.Gap, ExpectedGapNS: ev.ExpectedGap,
 			SyncsWithoutChange: ev.SyncsWithoutChange, ThresholdSource: string(ev.ThresholdSource),
 			GapsLearned: ev.GapsLearned, Scope: ev.Scope, CacheState: ev.CacheState,
 		}
 	case DataStaleResolved:
 		return staleResolvedRecord{
-			Timestamp: ts, Cache: ev.Cache, EventType: string(ev.Kind), SchemaVersion: NDJSONSchemaVersion,
+			Timestamp: ts, Cache: ev.Cache, EventType: string(ev.Kind), SchemaVersion: NDJSONSchemaVersion, UpdateID: ev.UpdateID,
 			StaleSince: ev.StaleSince.UTC(), DurationNS: ev.Duration, LastChange: ev.LastChange.UTC(), GapNS: ev.Gap,
 			SerialBefore: ev.SerialBefore, SerialAfter: ev.SerialAfter, SyncType: ev.SyncType, Resolution: ev.Resolution,
 			VRPAdded: ev.VRPAdded, VRPRemoved: ev.VRPRemoved, ASPAAdded: ev.ASPAAdded, ASPARemoved: ev.ASPARemoved,
 		}
 	default:
 		return dataRegressedRecord{
-			Timestamp: ts, Cache: ev.Cache, EventType: string(ev.Kind), SchemaVersion: NDJSONSchemaVersion,
+			Timestamp: ts, Cache: ev.Cache, EventType: string(ev.Kind), SchemaVersion: NDJSONSchemaVersion, UpdateID: ev.UpdateID,
 			SerialBefore: ev.SerialBefore, SerialAfter: ev.SerialAfter, SyncType: ev.SyncType,
 			DataFingerprint: ev.Fingerprint, FirstCurrent: ev.FirstCurrent.UTC(), LastCurrent: ev.LastCurrent.UTC(), AgoNS: ev.Ago,
 		}

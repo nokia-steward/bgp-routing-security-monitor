@@ -309,6 +309,7 @@ func TestNDJSONMatchesContract(t *testing.T) {
 	}
 	var dump []string
 	zeroSync := false
+	anomalyUpdateID := false
 	names := make([]string, 0, len(outputs))
 	for name := range outputs {
 		names = append(names, name)
@@ -337,6 +338,23 @@ func TestNDJSONMatchesContract(t *testing.T) {
 			if rec["event_type"] == "sync" && fmt.Sprint(rec["serial"]) == "0" && fmt.Sprint(rec["vrp_total"]) == "0" &&
 				fmt.Sprint(rec["vrp_announced"]) == "0" && fmt.Sprint(rec["aspa_total"]) == "0" {
 				zeroSync = true
+			}
+			// Every sync names its session and its update: update_id is
+			// "<cache>/<session_id>/<serial>", as raven serve's RTR update
+			// impact names the same update.
+			if rec["event_type"] == "sync" {
+				want := fmt.Sprintf("%v/%v/%v", rec["cache"], rec["session_id"], rec["serial"])
+				if rec["session_id"] == nil || rec["update_id"] != want {
+					t.Errorf("%s line %d: sync session_id %v, update_id %v, want update_id %q", name, i+1,
+						rec["session_id"], rec["update_id"], want)
+				}
+			}
+			if rec["event_type"] == "anomaly" && rec["category"] == "statistical" {
+				if id, _ := rec["update_id"].(string); strings.HasPrefix(id, fmt.Sprint(rec["cache"])+"/") {
+					anomalyUpdateID = true
+				} else {
+					t.Errorf("%s line %d: statistical anomaly without its sync's update_id: %s", name, i+1, line)
+				}
 			}
 			for _, f := range []string{"event_type", "disconnect_reason", "downgrade_reason", "sync_type",
 				"reset_reason", "category", "severity", "proto_version"} {
@@ -367,6 +385,9 @@ func TestNDJSONMatchesContract(t *testing.T) {
 		os.WriteFile(path, []byte(strings.Join(dump, "\n")+"\n"), 0o644)
 	}
 
+	if !anomalyUpdateID {
+		t.Error("no statistical anomaly with an update_id: the scenarios no longer cover it")
+	}
 	if !zeroSync {
 		t.Error("no sync record with serial, vrp_total, vrp_announced and aspa_total written as 0: zero values are left out, or no scenario syncs an empty cache")
 	}
@@ -458,5 +479,55 @@ func TestNDJSONSchemaVersion(t *testing.T) {
 	}
 	if !strings.Contains(ndjsonSchemaPath, fmt.Sprintf(".v%d.json", telemetry.NDJSONSchemaVersion)) {
 		t.Errorf("schema file %s does not carry version %d in its name", ndjsonSchemaPath, telemetry.NDJSONSchemaVersion)
+	}
+}
+
+// session_id and update_id are additive within schema_version 1: a sync,
+// anomaly, stale, stale_resolved or data_regressed record validates with them
+// and, as files from earlier releases have it, without them.
+func TestNDJSONUpdateIDAdditive(t *testing.T) {
+	schema := loadSchema(t, ndjsonSchemaPath)
+	sync := `{"timestamp":"2026-12-04T20:15:17.778969501Z","cache":"localhost:3323","event_type":"sync","schema_version":1,` +
+		`"interval_since_ns":1055588449368,"sync_type":"incremental","data_fingerprint":"718cffdc25cb7f5f5bd47c9b436062f5",` +
+		`"serial_changed":true,"proto_version":2,"serial":4,"vrp_total":1043557,"vrp_announced":20,"vrp_withdrawn":9,` +
+		`"vrp_added":20,"vrp_removed":9,"aspa_total":4489,"aspa_announced":4,"aspa_withdrawn":0,"aspa_added":3,"aspa_removed":0,` +
+		`"sync_duration_ns":719394462`
+	anomaly := `{"timestamp":"2026-12-04T20:15:17.779Z","cache":"localhost:3323","event_type":"anomaly","schema_version":1,` +
+		`"category":"statistical","trigger":"vrp_announced","severity":"high","z_scores":{"vrp_announced":8.1},` +
+		`"raw":{"vrp_announced":20,"vrp_withdrawn":9,"aspa_announced":4,"aspa_withdrawn":0,"sync_duration_ns":719394462}`
+	stale := `{"timestamp":"2026-12-05T15:11:44Z","cache":"localhost:3323","event_type":"stale","schema_version":1,"serial":4,` +
+		`"last_change":"2026-12-04T20:15:17Z","gap_ns":68187000000000,"expected_gap_ns":14400000000000,"syncs_without_change":3,` +
+		`"threshold_source":"default","gaps_learned":4,"cache_state":"connected"`
+	regressed := `{"timestamp":"2026-12-05T15:11:44Z","cache":"localhost:3323","event_type":"data_regressed","schema_version":1,` +
+		`"serial_before":4,"serial_after":5,"sync_type":"incremental","data_fingerprint":"718cffdc25cb7f5f5bd47c9b436062f5",` +
+		`"first_current":"2026-12-04T20:15:17Z","last_current":"2026-12-04T20:16:17Z","ago_ns":68000000000000`
+	const id = `,"update_id":"localhost:3323/3933/4"`
+	for name, line := range map[string]string{
+		"sync, new":             sync + `,"session_id":3933` + id + `}`,
+		"sync, older":           sync + `}`,
+		"anomaly, new":          anomaly + id + `}`,
+		"anomaly, older":        anomaly + `}`,
+		"stale, new":            stale + id + `}`,
+		"stale, older":          stale + `}`,
+		"data_regressed, new":   regressed + id + `}`,
+		"data_regressed, older": regressed + `}`,
+	} {
+		dec := json.NewDecoder(strings.NewReader(line))
+		dec.UseNumber()
+		var rec map[string]any
+		if err := dec.Decode(&rec); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, e := range schema.validate(rec, schema.root, name) {
+			t.Error(e)
+		}
+	}
+	// And a wrong type is still refused: the fields are checked, not ignored.
+	dec := json.NewDecoder(strings.NewReader(sync + `,"session_id":"3933"}`))
+	dec.UseNumber()
+	var bad map[string]any
+	_ = dec.Decode(&bad)
+	if len(schema.validate(bad, schema.root, "bad")) == 0 {
+		t.Error("a string session_id validates")
 	}
 }

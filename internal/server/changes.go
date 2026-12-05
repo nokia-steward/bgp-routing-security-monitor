@@ -6,6 +6,7 @@ import (
 
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/events"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/metrics"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/rtr/store"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
 )
 
@@ -34,6 +35,9 @@ import (
 type rtrUpdate struct {
 	cache  string
 	serial uint32
+	// delta is the update's own delta, with its store.Update, for RTR
+	// update impact; nil for a request no update made.
+	delta *store.Delta
 }
 
 // publishChange publishes one route state change: old is the route as the
@@ -93,6 +97,7 @@ func (s *Server) startRTRBatch(updates []rtrUpdate) {
 		serial = u.serial
 	}
 	s.rtrBatch = s.eventEngine.NewRTRBatch(caches, serial)
+	s.rtrBatch.SetUpdateIDs(updateIDs(updates))
 }
 
 // flushRTRBatch ends the pass's batch: its per-route events, or one

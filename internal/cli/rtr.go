@@ -4,7 +4,7 @@ import "github.com/spf13/cobra"
 
 // newRTRCmd builds the parent "rtr" command group. It has no RunE of its own;
 // invoking it bare prints help listing the subcommands.
-func newRTRCmd() *cobra.Command {
+func newRTRCmd(addr *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "rtr",
 		Short: "RTR cache session tools",
@@ -14,6 +14,7 @@ func newRTRCmd() *cobra.Command {
 	cmd.AddCommand(newRTRMonitorCmd())
 	cmd.AddCommand(newRTRSeedBaselineCmd())
 	cmd.AddCommand(newRTRDumpCmd())
+	cmd.AddCommand(newRTRImpactCmd(addr))
 
 	return cmd
 }

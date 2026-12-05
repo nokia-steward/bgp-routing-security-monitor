@@ -83,6 +83,10 @@ rtr:
   rtr-version: auto                 # auto | 0 | 1 | 2: highest version to try (default: auto, i.e. 2)
   expire-interval: 7200             # Override every cache's Expire Interval (600-172800 s; default: the cache's own)
   stale-threshold: 0s               # How long data may go unchanged before rtr_stale (default 0: learned per cache)
+  impact:                           # RTR update impact (raven rtr impact, /api/v1/rtr/impact)
+    history: 256                    # Updates kept in memory
+    items: 50                       # Records per item list of an update (counts are exact)
+    top: 10                         # Entries per top list
 
 validation:
   rov: true                         # Enable ROV annotation (default: true); false: ROV NotEvaluated, ASPA still runs
@@ -184,6 +188,14 @@ whatever its serial) may go without changing before RAVEN reports it stale:
 default, `0`, learns the threshold per cache from its gaps between data
 changes: max(4 x median, 3 x 90th percentile, 30m), and 4h until 20 gaps are
 known (at most 4h until 100). See [Data Staleness](../reference/data-staleness.md).
+
+**`rtr.impact`** — RTR update impact: for each RTR update, the records it
+changed at its cache and the routes it moved (`raven rtr impact`,
+`GET /api/v1/rtr/impact`, the `rtr_update_impact` event). `history` is how
+many updates `raven serve` keeps in memory (default 256: a record with every
+list full is about 56 KiB, so at most about 14 MiB). `items` is how many
+records each item list of an update holds (default 50). `top` is how many
+entries each top list shows (default 10). Each must be at least 1.
 
 **`rtr.rtr-version`** — The highest RTR protocol version to try. RAVEN
 opens each cache's session at this version and falls back to lower ones
@@ -645,6 +657,7 @@ events:
 | `rtr_bulk_change` | Fires once for a revalidation pass that changes the posture of more routes than `events.rtr-bulk-threshold`, whether or not another rule matches them (see [RTR bulk guard](#rtr-bulk-guard)) |
 | `rtr_stale` | Fires once when an RTR cache's data starts a stale episode: it syncs, but its VRPs and ASPAs have not changed for longer than its threshold (see `rtr.stale-threshold`). Notification actions only (webhook, log), never FlowSpec |
 | `rtr_data_regressed` | Fires when an RTR cache returns to a data set it served earlier, e.g. a reconnect to a lagging anycast node. Notification actions only, never FlowSpec |
+| `rtr_update_impact` | Fires once for an RTR update that reaches one of its thresholds: `min_coverage_lost` (routes whose ROA or ASPA coverage was lost, default 10), `min_newly_invalid` (default 10), `min_routes_changed` (default 0, off) and `min_masked` (changes another cache masked, default 0, off); `full_syncs: false` skips full syncs (default true). The defaults are provisional: validated only on an 18-route lab, to be tuned on a full-table deployment. Every threshold 0 is a configuration error. Notification actions only, never FlowSpec (see [RTR update impact](#rtr-update-impact)) |
 | `rib` | Fires on routes in one of the RIBs in `ribs`: `adj-rib-in-pre` (or `pre-policy`), `adj-rib-in-post` (or `post-policy`), `loc-rib`, `adj-rib-out-pre`, `adj-rib-out-post`. Use it in a `compound` trigger to keep a rule to some RIBs. An empty `ribs` or an unknown name is a configuration error |
 | `compound` | Combines sub-`triggers` with an `operator` of `and` or `or` |
 
@@ -694,7 +707,13 @@ authorized originators in matched VRPs — present only when there are covering 
 `source` says what made the change: `bmp` (an announcement or withdrawal)
 or `rtr` (revalidation after an RTR update, which also carries the cache's
 `serial`). `type` is `new_route`, `posture_change`, `route_withdraw`,
-`cache_unhealthy`, `rtr_bulk_change`, `rtr_stale` or `rtr_data_regressed`.
+`cache_unhealthy`, `rtr_bulk_change`, `rtr_stale`, `rtr_data_regressed` or
+`rtr_update_impact`. `update_ids` names the RTR updates an RTR event is
+about, as `<cache_id>/<session_id>/<serial>`: the update an
+`rtr_update_impact` event reports, the updates of an `rtr_bulk_change`
+pass, and the update whose data an `rtr_stale` or `rtr_data_regressed`
+event observed. The same update has the same ID in
+`GET /api/v1/rtr/impact` and in `raven rtr monitor`'s NDJSON.
 
 An `rtr_stale` or `rtr_data_regressed` payload has no route fields. It has
 `cache_name`, `serial` and a `data` object. For `rtr_stale`, `data` holds
@@ -704,6 +723,38 @@ serving frozen data; `disconnected`: it cannot be reached while its last
 data ages). For `rtr_data_regressed`, it holds `serial_before`,
 `serial_after`, `first_current`, `last_current` and `ago_ns`. See
 [Data Staleness](../reference/data-staleness.md).
+
+### RTR update impact
+
+An `rtr_update_impact` rule hears about RTR updates that moved routes:
+
+```yaml
+events:
+  rules:
+    - name: rtr-update-impact
+      trigger:
+        type: rtr_update_impact
+        min_coverage_lost: 10     # default 10
+        min_newly_invalid: 10     # default 10
+        min_routes_changed: 0     # default 0: off
+        min_masked: 0             # default 0: off; masking is normal while caches catch up
+        full_syncs: true          # default true
+      actions:
+        - type: webhook
+          url: https://hooks.example.net/raven
+```
+
+The thresholds are ORed: any one reached fires the rule, once per update.
+The defaults are provisional: validated only on an 18-route lab, to be tuned
+on a full-table deployment. The webhook payload has no route fields. It has
+`cache_name`, `serial`, `update_ids`, and an `impact` object with the
+update's record without its item lists: `update_id`, `cause`, `cache_id`,
+sessions and serials, `sync_type` and `full_sync_reason`, `anomaly_window`,
+`records` (counts, totals and data fingerprints), `masked` (counts) and
+`impact` (classes, transitions, and the top lists cut to 5). The full record
+is at `GET /api/v1/rtr/impact?cache=...&serial=...`. This sits beside the
+bulk guard, not in place of it: `rtr_bulk_change` still decides per pass
+whether per-route actions run.
 
 ### RTR bulk guard
 

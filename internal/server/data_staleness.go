@@ -41,7 +41,7 @@ func (s *Server) reportData(found []telemetry.DataEvent, now time.Time) {
 				"cache_state", de.CacheState)
 			s.emitDataEvent(events.Event{
 				ID: events.NewID(), Timestamp: de.Timestamp, Type: events.EventTypeRTRStale,
-				CacheName: de.Cache, Serial: de.Serial, Source: events.SourceRTR,
+				CacheName: de.Cache, Serial: de.Serial, Source: events.SourceRTR, UpdateIDs: updateIDsOf(de),
 				Data: &events.DataChange{LastChange: de.LastChange, Gap: de.Gap, Threshold: de.ExpectedGap,
 					ThresholdSource: string(de.ThresholdSource), SyncsWithoutChange: de.SyncsWithoutChange,
 					CacheState: de.CacheState},
@@ -55,7 +55,7 @@ func (s *Server) reportData(found []telemetry.DataEvent, now time.Time) {
 				"serial_after", de.SerialAfter, "sync_type", de.SyncType)
 			s.emitDataEvent(events.Event{
 				ID: events.NewID(), Timestamp: de.Timestamp, Type: events.EventTypeRTRDataRegressed,
-				CacheName: de.Cache, Serial: de.SerialAfter, Source: events.SourceRTR,
+				CacheName: de.Cache, Serial: de.SerialAfter, Source: events.SourceRTR, UpdateIDs: updateIDsOf(de),
 				Data: &events.DataChange{SerialBefore: de.SerialBefore, SerialAfter: de.SerialAfter,
 					FirstCurrent: de.FirstCurrent, LastCurrent: de.LastCurrent, Ago: de.Ago},
 			})
@@ -102,4 +102,13 @@ func (s *Server) runDataGauges(ctx context.Context) {
 			s.reportData(s.data.Tick(now), now)
 		}
 	}
+}
+
+// updateIDsOf is a data event's update_ids: the update whose data it
+// observed, if known.
+func updateIDsOf(de telemetry.DataEvent) []string {
+	if de.UpdateID == "" {
+		return nil
+	}
+	return []string{de.UpdateID}
 }

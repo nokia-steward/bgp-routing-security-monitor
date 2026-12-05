@@ -336,6 +336,10 @@ func (r *ASPARecord) HasProvider(providerASN uint32) bool {
 func (s *ASPAStore) ReplaceOwner(o Owner, stage *ASPAStage) (added, removed int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.replaceOwnerLocked(o, stage)
+}
+
+func (s *ASPAStore) replaceOwnerLocked(o Owner, stage *ASPAStage) (added, removed int) {
 	for c := range stage.records {
 		if _, had := s.owners[c][o]; !had {
 			added++

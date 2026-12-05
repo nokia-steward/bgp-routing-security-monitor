@@ -78,6 +78,16 @@ func (a *LogAction) Execute(ctx context.Context, event Event) error {
 		"router_id", event.RouterID,
 		"source", event.Source,
 	}
+	if len(event.UpdateIDs) > 0 {
+		args = append(args, "update_ids", event.UpdateIDs)
+	}
+	if r := event.Impact; r != nil {
+		im := r.Impact
+		args = append(args, "serial", event.Serial, "routes_changed", im.RoutesChanged,
+			"coverage_lost", im.Classes.CoverageLost, "newly_invalid", im.Classes.NewlyInvalid,
+			"vrp_announced", r.Records.VRP.Announced, "vrp_withdrawn", r.Records.VRP.Withdrawn,
+			"masked", r.Masked.VRPWithdrawnStillHeld+r.Masked.VRPAnnouncedAlreadyHeld+r.Masked.ASPAMasked)
+	}
 	if b := event.Bulk; b != nil {
 		args = append(args, "serial", event.Serial, "suppressed", b.Suppressed,
 			"changes", b.Changes.Routes, "changes_transitions", b.Changes.Transitions,
@@ -145,6 +155,10 @@ type webhookPayload struct {
 	Bulk *bulkPayload `json:"bulk,omitempty"`
 	// Data is set on rtr_stale and rtr_data_regressed events only.
 	Data *dataPayload `json:"data,omitempty"`
+	// UpdateIDs are the RTR updates the event is about (Event.UpdateIDs).
+	UpdateIDs []string `json:"update_ids,omitempty"`
+	// Impact is set on rtr_update_impact events only.
+	Impact *impactPayload `json:"impact,omitempty"`
 }
 
 // dataPayload is an rtr_stale or rtr_data_regressed event's data state in a
@@ -334,6 +348,10 @@ func (a *WebhookAction) buildPayload(event Event) webhookPayload {
 	if b := event.Bulk; b != nil {
 		p.Bulk = &bulkPayload{Threshold: b.Threshold, Suppressed: b.Suppressed,
 			Changes: countsPayload(b.Changes), Matched: countsPayload(b.Matched)}
+	}
+	p.UpdateIDs = event.UpdateIDs
+	if r := event.Impact; r != nil {
+		p.Impact = newImpactPayload(r)
 	}
 	if d := event.Data; d != nil {
 		p.Data = &dataPayload{LastChange: formatTime(d.LastChange), GapNS: int64(d.Gap), ThresholdNS: int64(d.Threshold),

@@ -37,6 +37,14 @@ service AuditService {
   rpc AuditRouter(AuditRouterRequest) returns (AuditRouterResponse);
 }
 
+service RTRService {
+  // What each RTR update raven serve applied changed at its cache, and which
+  // routes it moved: RTR update impact, newest first. REST: GET
+  // /api/v1/rtr/impact. See design/rtr-impact.md and
+  // schema/rtr-impact.v1.json.
+  rpc RTRImpact(RTRImpactRequest) returns (RTRImpactResponse);
+}
+
 // ─── Route Messages ───
 
 message RouteFilter {
@@ -410,4 +418,183 @@ message Ramps {
 message ASPAGap {
   uint32 customer_asn = 1;
   uint32 hops = 2;
+}
+
+// ─── RTRImpact ───
+// The REST JSON is written by internal/impact and uses these field names
+// (schema/rtr-impact.v1.json). Differences from protojson: seq (uint64) and
+// took_ns (int64) are integers in the REST JSON, where protojson renders
+// them as strings; the REST JSON writes fields that are empty or zero,
+// lists as [] and optional fields as null; and the REST query takes since
+// as a duration back from now as well as an RFC 3339 time. Strings that
+// take one of a fixed set of values list them in a comment, as in
+// ExplainRoute.
+
+message RTRImpactRequest {
+  string cache = 1;                       // a cache_id; empty: every cache
+  optional uint32 session = 2;            // the update's session_id
+  optional uint32 serial = 3;             // the update's serial_to
+  google.protobuf.Timestamp since = 4;    // End of Data at or after
+  uint32 min_routes = 5;                  // routes changed, at least
+  uint32 limit = 6;                       // 0: every record held
+}
+
+message RTRImpactResponse {
+  uint32 schema_version = 1;              // 1
+  RTRImpactHistory history = 2;
+  repeated RTRUpdateImpact updates = 3;   // newest first
+}
+
+message RTRImpactHistory {
+  uint32 capacity = 1;                    // rtr.impact.history
+  uint32 held = 2;
+  google.protobuf.Timestamp oldest_at = 3; // unset when none is held
+}
+
+// One RTR update's impact.
+message RTRUpdateImpact {
+  uint32 schema_version = 1;              // 1
+  string update_id = 2;                   // <cache_id>/<session_id>/<serial>[:aspa_availability]
+  uint64 seq = 3;                         // monotonic per raven serve
+  string cause = 4;                       // rtr_update | aspa_availability | snapshot_restore
+  string cache_id = 5;
+  uint32 session_id = 6;
+  optional uint32 previous_session_id = 7; // unset for the cache's first sync
+  bool session_changed = 8;
+  optional uint32 serial_from = 9;        // unset before the first sync, and for aspa_availability
+  uint32 serial_to = 10;
+  optional string sync_type = 11;         // incremental | full; unset for aspa_availability
+  optional string full_sync_reason = 12;  // first_sync | reconnect | cache_reset | self_heal
+  uint32 protocol_version = 13;
+  google.protobuf.Timestamp end_of_data_at = 14;
+  google.protobuf.Timestamp revalidated_at = 15;
+  string anomaly_window = 16;             // included | excluded_full_sync | not_applicable
+  UpdateRecords records = 17;
+  MaskedChanges masked = 18;
+  RouteImpact impact = 19;
+}
+
+// What the update changed in its cache's own records.
+message UpdateRecords {
+  // The cache's data fingerprints (RTR telemetry's data_fingerprint, 32
+  // hex digits), not the SHA-256 digests of the RP-health summary.
+  optional string data_fingerprint_from = 1; // unset before the first sync
+  string data_fingerprint_to = 2;
+  VRPChanges vrp = 3;
+  ASPAChanges aspa = 4;
+}
+
+message VRPChanges {
+  uint32 announced = 1;
+  uint32 withdrawn = 2;
+  uint32 total_before = 3;
+  uint32 total_after = 4;
+  repeated VRPEntry announced_items = 5;  // at most rtr.impact.items, sorted
+  repeated VRPEntry withdrawn_items = 6;
+  bool items_truncated = 7;
+}
+
+message ASPAChanges {
+  uint32 added = 1;
+  uint32 changed = 2;
+  uint32 removed = 3;
+  uint32 total_before = 4;
+  uint32 total_after = 5;
+  repeated ASPAChange items = 6;          // at most rtr.impact.items
+  bool items_truncated = 7;
+}
+
+message ASPAChange {
+  uint32 customer_asn = 1;
+  string change = 2;                      // added | changed | removed
+  repeated uint32 providers_added = 3;
+  repeated uint32 providers_removed = 4;
+  uint32 providers_before_count = 5;
+  uint32 providers_after_count = 6;
+}
+
+// Changes at the cache that the union of caches did not see.
+message MaskedChanges {
+  uint32 caches_compared = 1;             // 0: nothing to compare with
+  uint32 vrp_withdrawn_still_held = 2;
+  uint32 vrp_announced_already_held = 3;
+  uint32 aspa_masked = 4;
+  repeated MaskedChange items = 5;
+  bool items_truncated = 6;
+}
+
+message MaskedChange {
+  string kind = 1;                        // vrp_withdrawn | vrp_announced | aspa
+  VRPEntry vrp = 2;                       // vrp_withdrawn, vrp_announced
+  uint32 customer_asn = 3;                // aspa
+  repeated string held_by = 4;            // cache_ids; snapshot for restored data
+}
+
+// The routes the update moved.
+message RouteImpact {
+  string attribution = 1;                 // exact | shared
+  repeated string shared_with = 2;        // update_ids of the pass's other updates
+  ImpactPass pass = 3;
+  uint32 routes_changed = 4;              // every RIB
+  uint32 default_view_routes_changed = 5;
+  ImpactClasses classes = 6;
+  repeated StateTransition transitions = 7;
+  repeated VRPImpact top_vrps = 8;
+  repeated PeerImpact by_peer = 9;
+  repeated PrefixImpact top_prefixes = 10;
+  repeated OriginASNImpact top_origin_asns = 11;
+  bool lists_truncated = 12;
+  bool top_lists_approximate = 13;        // a bounded top list evicted: counts may be over
+}
+
+message ImpactPass {
+  string mode = 1;                        // incremental | full
+  uint32 candidates = 2;
+  uint32 revalidated = 3;
+  uint32 changed = 4;
+  uint32 skipped_superseded = 5;
+  uint32 aspa_scanned = 6;
+  int64 took_ns = 7;
+}
+
+message ImpactClasses {
+  uint32 coverage_lost = 1;
+  uint32 newly_invalid = 2;
+  uint32 coverage_gained = 3;
+  uint32 invalid_cleared = 4;
+}
+
+message StateTransition {
+  string dimension = 1;                   // rov | aspa | posture
+  string from = 2;                        // ROV, ASPA states snake_case; postures as named
+  string to = 3;
+  uint32 routes = 4;
+}
+
+message VRPImpact {
+  VRPEntry vrp = 1;
+  string change = 2;                      // withdrawn | announced
+  uint32 routes = 3;
+}
+
+message PeerImpact {
+  string router = 1;
+  string router_name = 2;
+  string peer = 3;
+  uint32 peer_asn = 4;
+  uint32 routes_changed = 5;
+  map<string, uint32> by_rib = 6;
+  repeated StateTransition transitions = 7;
+}
+
+message PrefixImpact {
+  string prefix = 1;
+  uint32 origin_asn = 2;
+  uint32 routes = 3;
+  repeated string transitions = 4;        // dimension:from->to
+}
+
+message OriginASNImpact {
+  uint32 asn = 1;
+  uint32 routes = 2;
 }

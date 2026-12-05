@@ -120,6 +120,14 @@ type TriggerConfig struct {
 	ASNMatch string `mapstructure:"asn_match"`
 	// Sources is used by the source trigger: "bmp", "rtr" or both.
 	Sources []string `mapstructure:"sources"`
+	// The rtr_update_impact trigger's thresholds: it fires when any set
+	// one is reached. Unset, min_coverage_lost and min_newly_invalid are
+	// 10 and the others 0 (off); full_syncs is true.
+	MinCoverageLost  *int  `mapstructure:"min_coverage_lost"`
+	MinNewlyInvalid  *int  `mapstructure:"min_newly_invalid"`
+	MinRoutesChanged *int  `mapstructure:"min_routes_changed"`
+	MinMasked        *int  `mapstructure:"min_masked"`
+	FullSyncs        *bool `mapstructure:"full_syncs"`
 	// Operator is used by compound triggers: "and" or "or".
 	Operator string `mapstructure:"operator"`
 	// Triggers holds sub-triggers for compound triggers.
@@ -261,6 +269,23 @@ type RTRConfig struct {
 	// before it is reported stale; 0 learns it per cache (see
 	// telemetry.DataTracker).
 	StaleThreshold time.Duration `mapstructure:"stale-threshold"`
+	// Impact sizes RTR update impact (raven rtr impact,
+	// /api/v1/rtr/impact).
+	Impact RTRImpactConfig `mapstructure:"impact"`
+}
+
+// RTRImpactConfig sizes RTR update impact.
+type RTRImpactConfig struct {
+	// History is how many updates' records raven serve keeps in memory
+	// (default 256).
+	History int `mapstructure:"history"`
+	// Items is how many records each item list of an update holds: VRPs
+	// announced and withdrawn, ASPA changes, masked changes (default 50).
+	// The counts are exact whatever it is.
+	Items int `mapstructure:"items"`
+	// Top is how many entries the top lists show: peers, prefixes, origin
+	// ASNs, VRPs (default 10).
+	Top int `mapstructure:"top"`
 }
 
 type RTRCacheConfig struct {
@@ -517,6 +542,9 @@ func setDefaults() {
 	viper.SetDefault("rtr.rtr-version", "auto")
 	viper.SetDefault("events.rtr-bulk-threshold", 100)
 	viper.SetDefault("rtr.version-reprobe-interval", time.Hour)
+	viper.SetDefault("rtr.impact.history", 256)
+	viper.SetDefault("rtr.impact.items", 50)
+	viper.SetDefault("rtr.impact.top", 10)
 	viper.SetDefault("validation.rov", true)
 	viper.SetDefault("validation.aspa", true)
 	viper.SetDefault("validation.aspa-default-procedure", "upstream")
@@ -544,6 +572,11 @@ func validate(cfg *Config) error {
 
 	if _, err := ParseAllowedRouters(cfg.BMP.AllowedRouters); err != nil {
 		return err
+	}
+
+	if im := cfg.RTR.Impact; im.History < 1 || im.Items < 1 || im.Top < 1 {
+		return fmt.Errorf("invalid rtr.impact: history (%d), items (%d) and top (%d) must each be at least 1",
+			im.History, im.Items, im.Top)
 	}
 
 	// ASPA procedure must be valid

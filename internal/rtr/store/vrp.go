@@ -176,11 +176,18 @@ func (s *VRPStore) ClearOwner(o Owner) {
 	s.clearOwnerLocked(o)
 }
 
-func (s *VRPStore) clearOwnerLocked(o Owner) {
+func (s *VRPStore) clearOwnerLocked(o Owner) { s.clearOwnerVisit(o, nil) }
+
+// clearOwnerVisit is clearOwnerLocked, calling visit, if not nil, with each
+// VRP o or Unowned holds and its owners before they are dropped.
+func (s *VRPStore) clearOwnerVisit(o Owner, visit func(types.VRP, uint64)) {
 	drop := uint64(1)<<o | uint64(1)<<Unowned
 	for v, e := range s.vrps {
 		if e.owners&drop == 0 {
 			continue
+		}
+		if visit != nil {
+			visit(v, e.owners)
 		}
 		e.owners &^= drop
 		if e.owners == 0 {
@@ -210,6 +217,13 @@ func (s *VRPStore) clearOwnerLocked(o Owner) {
 // before and does not now: the sync's net change at this cache. The
 // Unowned VRPs dropped are not o's and count in neither.
 func (s *VRPStore) ReplaceOwner(o Owner, stage *VRPStage) (added, removed int) {
+	return s.replaceOwner(o, stage, 0, nil)
+}
+
+// replaceOwner is ReplaceOwner; with c not nil it also lists up to max of
+// the VRPs added and removed, and counts and lists the masked ones (see
+// Changes).
+func (s *VRPStore) replaceOwner(o Owner, stage *VRPStage, max int, c *Changes) (added, removed int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	bit := uint64(1) << o
@@ -218,14 +232,45 @@ func (s *VRPStore) ReplaceOwner(o Owner, stage *VRPStage) (added, removed int) {
 		if stage.counts[v] == 0 {
 			continue
 		}
-		if s.vrps[v].owners&bit != 0 {
+		e := s.vrps[v]
+		if e.owners&bit != 0 {
 			kept++
-		} else {
-			added++
+			continue
+		}
+		added++
+		if c == nil {
+			continue
+		}
+		if len(c.VRPAddedItems) < max {
+			c.VRPAddedItems = append(c.VRPAddedItems, v)
+		}
+		// Unowned VRPs (a restored snapshot) go below: they don't mask.
+		if rest := e.owners &^ (bit | uint64(1)<<Unowned); rest != 0 {
+			c.VRPAddedHeld++
+			c.addMasked(max, MaskedChange{Kind: MaskedVRPAnnounced, VRP: v, Holders: rest})
 		}
 	}
 	removed = int(s.owned[o] - kept)
-	s.clearOwnerLocked(o)
+	var visit func(types.VRP, uint64)
+	if c != nil && removed > 0 {
+		// The VRPs o held that the stage doesn't, found in the walk
+		// clearOwnerLocked does anyway: one stage lookup per VRP o held.
+		// None when the sync removed nothing.
+		drop := bit | uint64(1)<<Unowned
+		visit = func(v types.VRP, owners uint64) {
+			if owners&bit == 0 || stage.counts[v] != 0 {
+				return
+			}
+			if len(c.VRPRemovedItems) < max {
+				c.VRPRemovedItems = append(c.VRPRemovedItems, v)
+			}
+			if rest := owners &^ drop; rest != 0 {
+				c.VRPRemovedHeld++
+				c.addMasked(max, MaskedChange{Kind: MaskedVRPWithdrawn, VRP: v, Holders: rest})
+			}
+		}
+	}
+	s.clearOwnerVisit(o, visit)
 	for _, v := range stage.order {
 		n := stage.counts[v]
 		if n == 0 {

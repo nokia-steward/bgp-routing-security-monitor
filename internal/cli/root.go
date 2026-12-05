@@ -72,7 +72,7 @@ func init() {
 	rootCmd.AddCommand(newAuditCmd(&addr))
 	rootCmd.AddCommand(newFlowspecCmd(&addr))
 	rootCmd.AddCommand(checkCmd)
-	rootCmd.AddCommand(newRTRCmd())
+	rootCmd.AddCommand(newRTRCmd(&addr))
 	rootCmd.AddCommand(newConfigCmd())
 }
 

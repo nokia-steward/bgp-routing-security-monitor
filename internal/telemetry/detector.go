@@ -310,6 +310,10 @@ type AnomalyEvent struct {
 	Severity  string // one of AnomalySeverities
 	ZScores   map[string]float64
 	Raw       map[string]float64
+	// UpdateID is the update_id of the update whose sync the anomaly was
+	// found in (SessionEvent.UpdateID), for a statistical anomaly or one
+	// the data tracker raised; empty for other structural anomalies.
+	UpdateID string
 }
 
 // AnomalySeverities are the severities the detector reports.
@@ -403,7 +407,11 @@ func (d *Detector) ObserveSyncEvent(ev SessionEvent) *AnomalyEvent {
 	if changed && known {
 		metrics[MetricSerialChangeInterval] = float64(ev.Timestamp.Sub(since))
 	}
-	return d.ObserveSyncTotals(ev.Cache, ev.Timestamp, metrics, TotalsOf(ev))
+	a := d.ObserveSyncTotals(ev.Cache, ev.Timestamp, metrics, TotalsOf(ev))
+	if a != nil {
+		a.UpdateID = ev.UpdateID
+	}
+	return a
 }
 
 // ObserveSession takes in a connected or disconnected record: the session

@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -155,6 +156,9 @@ type Client struct {
 	// RecordsReceived.
 	received   atomic.Uint64
 	lastSerial atomic.Uint32 // serial, for Serial
+	// lastSession is the session ID of the last End of Data, for
+	// SessionID.
+	lastSession atomic.Uint32
 	// lastSerialChange is when an End of Data last brought a new serial
 	// (the first included), in Unix nanoseconds; 0 before any. For
 	// LastSerialChange.
@@ -257,6 +261,36 @@ type Client struct {
 	// delta records how the current sync changes the stores; reset on
 	// each Cache Response and handed to onUpdate at End of Data.
 	delta *store.DeltaRecorder
+
+	// RTR update impact (store.Update). fullReason is why the pending full
+	// sync was asked for (store.FullSync*). aspaBefore holds, for each
+	// customer an incremental sync touches, this cache's record and the
+	// union before its first change; nil outside an incremental sync.
+	// impactItems caps the update's item lists. prev* are the cache's data
+	// as of the last End of Data (havePrev: there was one).
+	fullReason  string
+	aspaBefore  map[uint32]aspaBefore
+	impactItems int
+	havePrev    bool
+	prevFP      string
+	prevVRPs    int
+	prevASPAs   int
+}
+
+// aspaBefore is a customer's record at this cache and the union, before the
+// sync's first change to it.
+type aspaBefore struct{ own, union []uint32 }
+
+// DefaultImpactItems is how many records an update's item lists hold by
+// default (rtr.impact.items).
+const DefaultImpactItems = 50
+
+// SetImpactItems sets how many records each of an update's item lists holds
+// (store.Changes); n below 0 keeps the default.
+func (c *Client) SetImpactItems(n int) {
+	if n >= 0 {
+		c.impactItems = n
+	}
 }
 
 // NewClient creates an RTR client that syncs VRPs into the given store.
@@ -287,6 +321,7 @@ func NewClient(address string, transport string, tlsCfg *config.TLSConfig, vrpSt
 		retryMax:      60 * time.Second,
 		configVersion: configVersion,
 		protoVersion:  configVersion,
+		impactItems:   DefaultImpactItems,
 		ready:         make(chan struct{}),
 
 		negotiatedVersion: configVersion,
@@ -430,6 +465,10 @@ func (c *Client) RecordsReceived() uint64 { return c.received.Load() }
 // update and sync callbacks, the serial of the sync that called them. Safe
 // from any goroutine.
 func (c *Client) Serial() uint32 { return c.lastSerial.Load() }
+
+// SessionID returns the session ID of the last End of Data; 0 before the
+// first. Safe from any goroutine.
+func (c *Client) SessionID() uint16 { return uint16(c.lastSession.Load()) }
 
 // CacheID identifies the cache in what RAVEN reports about it (explain's
 // cache_id). It is the configured address today; every reader goes through
@@ -843,6 +882,10 @@ func (c *Client) runSession(ctx context.Context) (err error) {
 
 	// Send Reset Query to get the full VRP set
 	c.fullSyncPending = true
+	c.fullReason = store.FullSyncReconnect
+	if !c.havePrev {
+		c.fullReason = store.FullSyncFirst
+	}
 	if err := query(func() error { return c.sendResetQuery(conn, c.protoVersion) }); err != nil {
 		return fmt.Errorf("send reset query: %w", err)
 	}
@@ -953,8 +996,11 @@ func (c *Client) runSession(ctx context.Context) (err error) {
 			// lookups and counts keep the previous data until then, and a
 			// session that ends first leaves it as it was.
 			c.vrpStage, c.aspaStage = nil, nil
+			c.aspaBefore = nil
 			if c.fullSyncPending {
 				c.vrpStage, c.aspaStage = store.NewVRPStage(), store.NewASPAStage()
+			} else {
+				c.aspaBefore = make(map[uint32]aspaBefore)
 			}
 
 		case PDUIPv4Prefix:
@@ -991,6 +1037,12 @@ func (c *Client) runSession(ctx context.Context) (err error) {
 			// code 6.
 			var changed, replaced bool
 			known := true
+			if c.aspaBefore != nil {
+				if _, seen := c.aspaBefore[customerASN]; !seen {
+					c.aspaBefore[customerASN] = aspaBefore{
+						c.aspaStore.ASPAOwnerRecord(c.owner, customerASN), c.aspaStore.ASPAUnion(customerASN)}
+				}
+			}
 			switch {
 			case c.aspaStage != nil && withdraw:
 				known = c.aspaStage.Withdraw(customerASN)
@@ -1082,6 +1134,7 @@ func (c *Client) runSession(ctx context.Context) (err error) {
 				ProtoVersion: c.protoVersion,
 			})
 			c.fullSyncPending = true
+			c.fullReason = store.FullSyncCacheReset
 			if err := query(func() error { return c.sendResetQuery(conn, c.protoVersion) }); err != nil {
 				return fmt.Errorf("send reset query after cache reset: %w", err)
 			}
@@ -1133,17 +1186,27 @@ func (c *Client) sessionEstablished(version uint8) {
 // changed, notifies the update callback.
 func (c *Client) endOfData(sessionID uint16, eod endOfData) (faults map[uint16]int) {
 	var vrpAdded, vrpRemoved, aspaAdded, aspaRemoved int
+	var changes store.Changes
 	if c.vrpStage != nil {
 		// A full sync: its data replaces this cache's, whole, now. Its net
 		// change is against the data it replaces.
-		vrpAdded, vrpRemoved = c.vrpStore.ReplaceOwner(c.owner, c.vrpStage)
-		aspaAdded, aspaRemoved = c.aspaStore.ReplaceOwner(c.owner, c.aspaStage)
+		before := c.aspaStore.OwnerCount(c.owner)
+		c.vrpStore.ReplaceOwnerChanges(c.owner, c.vrpStage, c.impactItems, &changes)
+		c.aspaStore.ReplaceOwnerChanges(c.owner, c.aspaStage, c.impactItems, &changes)
+		vrpAdded, vrpRemoved = changes.VRPAdded, changes.VRPRemoved
+		aspaAdded, aspaRemoved = changes.ASPAAdded, changes.ASPARemoved
+		if after := c.aspaStore.OwnerCount(c.owner); after-before != aspaAdded-aspaRemoved {
+			// Can't happen: the store's count and the changes disagree.
+			c.log.Error("ASPA full sync net change does not match the store", "before", before, "after", after,
+				"added", aspaAdded, "removed", aspaRemoved)
+		}
 		c.vrpStage, c.aspaStage = nil, nil
 	} else {
 		vrpAdded, vrpRemoved = netCounts(c.vrpNet)
 		aspaAdded, aspaRemoved = netCounts(c.aspaNet)
+		c.incrementalChanges(&changes)
 	}
-	c.vrpNet, c.aspaNet = nil, nil
+	c.vrpNet, c.aspaNet, c.aspaBefore = nil, nil, nil
 	serialChanged := !c.haveSerial || eod.serial != c.serial
 	applied := c.vrpAnnounced + c.vrpWithdrawn + c.aspaAnnounced + c.aspaWithdrawn
 	dataChanged := c.fullSyncPending || serialChanged || applied > 0
@@ -1152,8 +1215,22 @@ func (c *Client) endOfData(sessionID uint16, eod endOfData) (faults map[uint16]i
 		delta.MarkFull()
 	}
 	c.delta = nil
+	upd := &store.Update{
+		Cause: store.UpdateCauseRTR, CacheID: c.CacheID(), Owner: c.owner,
+		SessionID: sessionID, SerialTo: eod.serial, SyncType: string(telemetry.SyncTypeIncremental),
+		ProtocolVersion: c.protoVersion, FingerprintFrom: c.prevFP,
+		VRPTotalBefore: c.prevVRPs, ASPATotalBefore: c.prevASPAs, Changes: changes,
+	}
+	if c.haveSerial {
+		prevSession, prevSerial := c.sessionID, c.serial
+		upd.PreviousSessionID, upd.SerialFrom = &prevSession, &prevSerial
+	}
+	if c.fullSyncPending {
+		upd.SyncType, upd.FullSyncReason = string(telemetry.SyncTypeFull), c.fullReason
+	}
 	c.sessionID, c.serial, c.haveSerial = sessionID, eod.serial, true
 	c.lastSerial.Store(eod.serial)
+	c.lastSession.Store(uint32(sessionID))
 	c.refresh, c.retry, c.expire = eod.refresh, eod.retry, eod.expire
 	if c.expireOverride != 0 {
 		c.expire = c.expireOverride
@@ -1195,6 +1272,8 @@ func (c *Client) endOfData(sessionID uint16, eod endOfData) (faults map[uint16]i
 		// The set as of this End of Data, whatever the sync's type:
 		// staleness and regression detection compare sets, not serials.
 		DataFingerprint: c.DataFingerprint().String(),
+		SessionID:       &sessionID,
+		UpdateID:        store.UpdateID(c.CacheID(), sessionID, eod.serial, ""),
 	}
 	if !c.lastSyncTime.IsZero() {
 		ev.IntervalSince = now.Sub(c.lastSyncTime)
@@ -1207,6 +1286,10 @@ func (c *Client) endOfData(sessionID uint16, eod endOfData) (faults map[uint16]i
 	}
 	c.lastSyncTime = now
 	c.fullSyncPending = false
+	upd.EndOfDataAt = now.UTC()
+	upd.FingerprintTo = ev.DataFingerprint
+	upd.VRPTotalAfter, upd.ASPATotalAfter = ev.VRPTotal, ev.ASPATotal
+	c.havePrev, c.prevFP, c.prevVRPs, c.prevASPAs = true, ev.DataFingerprint, ev.VRPTotal, ev.ASPATotal
 
 	metrics.RTRVRPCount.WithLabelValues(c.address).Set(float64(c.vrpStore.OwnerCount(c.owner)))
 	metrics.RTRASPACount.WithLabelValues(c.address).Set(float64(c.aspaStore.OwnerCount(c.owner)))
@@ -1238,7 +1321,9 @@ func (c *Client) endOfData(sessionID uint16, eod endOfData) (faults map[uint16]i
 	// Update before sync: whoever sees the sync recorded can rely on the
 	// update (in raven serve, the revalidation request) having been made.
 	if dataChanged && c.onUpdate != nil {
-		c.onUpdate(delta.Delta())
+		d := delta.Delta()
+		d.Update = upd
+		c.onUpdate(d)
 	}
 	if c.onSync != nil {
 		c.onSync()
@@ -1604,6 +1689,35 @@ func (c *Client) applyVRP(vrp types.VRP, withdraw bool) {
 	}
 }
 
+// incrementalChanges fills ch with what an incremental sync changed in this
+// cache's own records, at its End of Data (store.Changes): the VRPs from the
+// sync's net change, and the ASPA customers it touched, each compared with
+// its record and the union before the sync's first change to it.
+func (c *Client) incrementalChanges(ch *store.Changes) {
+	if c.vrpStore != nil && c.vrpNet != nil {
+		c.vrpStore.IncrementalVRPChanges(c.owner, c.vrpNet, c.impactItems, ch)
+	}
+	if c.aspaStore == nil || len(c.aspaBefore) == 0 {
+		return
+	}
+	custs := make([]uint32, 0, len(c.aspaBefore))
+	for cust := range c.aspaBefore {
+		custs = append(custs, cust)
+	}
+	slices.Sort(custs)
+	for _, cust := range custs {
+		b := c.aspaBefore[cust]
+		x, ok := store.NewASPAChange(cust, b.own, c.aspaStore.ASPAOwnerRecord(c.owner, cust))
+		if !ok {
+			continue // announced and withdrawn again, or the same set again
+		}
+		ch.AddASPA(c.impactItems, x)
+		if slices.Equal(b.union, c.aspaStore.ASPAUnion(cust)) {
+			ch.AddMaskedASPA(c.impactItems, cust, c.aspaStore.ASPAHolders(cust, c.owner))
+		}
+	}
+}
+
 // netChange records that an incremental sync made this cache hold (d +1)
 // or stop holding (d -1) record k. A record the sync both adds and removes
 // nets out at 0 and is dropped.
@@ -1698,6 +1812,7 @@ func (c *Client) healResync(faults map[uint16]int) bool {
 	}
 	c.lastHeal = now
 	c.fullSyncPending = true
+	c.fullReason = store.FullSyncSelfHeal
 	c.log.Warn("RTR cache sent PDUs in error; resyncing with a Reset Query on the same session (its data stays in use until the resync's End of Data)",
 		"corrupt_pdus", faults[errCodeCorruptData],
 		"duplicate_announcements", faults[errCodeDuplicateAnnouncement],

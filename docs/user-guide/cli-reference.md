@@ -1492,9 +1492,11 @@ raven rtr
 | `raven rtr monitor` | Observe one or more RTR cache sessions, log telemetry to NDJSON, detect anomalies, and compare caches |
 | `raven rtr seed-baseline` | Build an anomaly-detector baseline snapshot from recorded telemetry |
 | `raven rtr dump` | Write the VRPs and ASPAs a cache serves as JSON, to compare caches with a plain diff |
+| `raven rtr impact` | Show which routes each RTR update `raven serve` applied changed, and how |
 
-These commands are **standalone** — they connect directly to an RTR cache and
-do not require a running `raven serve` daemon or a config file.
+`monitor`, `seed-baseline` and `dump` are **standalone**: they connect
+directly to an RTR cache and do not require a running `raven serve` daemon
+or a config file. `impact` reads from `raven serve` (`--address`).
 
 ---
 
@@ -1799,3 +1801,69 @@ rtr1.example.net:3323: session open at RTR version 2, waiting for the first End 
 rtr1.example.net:3323: 412300 records received so far
 ```
 
+---
+
+## raven rtr impact
+
+Show, for the RTR updates `raven serve` applied, what each one changed and
+which routes it moved. Unlike the other `raven rtr` commands it reads from
+`raven serve` (`--address`, `GET /api/v1/rtr/impact`): impact needs the
+route table.
+
+```bash
+raven rtr impact                                     # the last 20 updates, newest first
+raven rtr impact --cache rpki.example.net:3323 --since 24h --min-routes 1
+raven rtr impact --cache rpki.example.net:3323 --serial 1342   # one update in detail
+raven rtr impact --limit 1 --format json
+```
+
+| Flag | Meaning |
+|---|---|
+| `--cache` | Only this cache, by its `cache_id` (the `rtr.caches[].address`) |
+| `--session` | Only this RTR session ID (after a reset, with `--serial`) |
+| `--serial` | Only the update to this serial, shown in detail |
+| `--since` | Only updates since a duration ago (`1h`) or an RFC 3339 time |
+| `--min-routes` | Only updates that changed at least this many routes |
+| `--limit` | At most this many updates (default 20; 0 for all). `--limit 1` shows the update in detail |
+| `--format` | `table` (default) or `json` (the API's answer, `schema/rtr-impact.v1.json`) |
+
+An update is a cache's End of Data that brought a new serial, or any full
+sync: a reconnect, a Cache Reset, a self-healing resync. A full sync is
+reported against the state before it. The pass that turns ASPA verification
+on or off is reported too, as `aspa_availability`.
+
+The list has one line per update:
+
+```text
+END OF DATA           CACHE           SESSION  SERIAL  SYNC         VRP +/-    ASPA +/~/-  MASKED  ROUTES  TOP TRANSITION
+2026-12-05 15:21:51Z  localhost:3323  3933     4→5     incremental  +545/-474  +4/~9/-5    0       2       rov not_found→invalid (2)
+2026-12-04 20:15:17Z  localhost:3323  3933     3→4     incremental  +20/-9     +3/~1/-0    0       2       rov invalid→not_found (2)
+```
+
+The detail view has four parts:
+
+- **Records**: the VRPs announced and withdrawn and the ASPA records added,
+  changed and removed at the update's cache, with this cache's totals and
+  data fingerprint before and after. An ASPA change is shown as the
+  providers gained and lost. Lists hold up to `rtr.impact.items`; the
+  counts are exact.
+- **Masked**: changes the union of caches did not see, because another
+  cache still holds the record (or already held it). No route moves because
+  of them; they are a cross-cache divergence. With one cache: "nothing to
+  compare".
+- **Route impact**: the routes whose ROV state, ASPA state or posture
+  changed, by transition and class: `coverage_lost` (ROV valid or invalid
+  to not_found, ASPA valid or invalid to unknown: a hijack that stops being
+  flagged counts here), `newly_invalid`, `coverage_gained`,
+  `invalid_cleared`.
+- **Top lists**: the records that moved the most routes, by router and
+  peer, top prefixes and origin ASNs. A top list marked **(approx.)** came
+  from a bounded counter that had to evict, so its counts may be
+  overestimates.
+
+`attribution` is `exact` when the update's revalidation pass covered it
+alone, or when the pass covered several updates and no route this record
+counts could be another's. Otherwise it is `shared`.
+
+Updates are kept in memory, the last `rtr.impact.history` (default 256);
+they do not survive a restart.

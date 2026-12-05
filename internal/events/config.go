@@ -186,6 +186,9 @@ func buildTrigger(tc config.TriggerConfig) (Trigger, error) {
 	case "rtr_data_regressed":
 		return &RTRDataRegressedTrigger{}, nil
 
+	case "rtr_update_impact":
+		return buildImpactTrigger(tc)
+
 	case "rib":
 		if len(tc.RIBs) == 0 {
 			return nil, fmt.Errorf("rib trigger requires at least one rib")
@@ -373,4 +376,35 @@ func parsePostures(ss []string) ([]types.SecurityPosture, error) {
 		}
 	}
 	return postures, nil
+}
+
+// buildImpactTrigger builds an rtr_update_impact trigger: DefaultImpactTrigger
+// with the thresholds tc sets.
+func buildImpactTrigger(tc config.TriggerConfig) (Trigger, error) {
+	t := DefaultImpactTrigger
+	for _, f := range []struct {
+		name string
+		v    *int
+		dst  *int
+	}{
+		{"min_coverage_lost", tc.MinCoverageLost, &t.MinCoverageLost},
+		{"min_newly_invalid", tc.MinNewlyInvalid, &t.MinNewlyInvalid},
+		{"min_routes_changed", tc.MinRoutesChanged, &t.MinRoutesChanged},
+		{"min_masked", tc.MinMasked, &t.MinMasked},
+	} {
+		if f.v == nil {
+			continue
+		}
+		if *f.v < 0 {
+			return nil, fmt.Errorf("rtr_update_impact trigger: %s must not be negative, got %d", f.name, *f.v)
+		}
+		*f.dst = *f.v
+	}
+	if tc.FullSyncs != nil {
+		t.FullSyncs = *tc.FullSyncs
+	}
+	if t.MinCoverageLost+t.MinNewlyInvalid+t.MinRoutesChanged+t.MinMasked == 0 {
+		return nil, fmt.Errorf("rtr_update_impact trigger: every threshold is 0, so it can never fire")
+	}
+	return &t, nil
 }

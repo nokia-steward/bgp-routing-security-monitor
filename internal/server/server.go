@@ -25,6 +25,7 @@ import (
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/external"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/external/ripestat"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/flowspec"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/impact"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/metrics"
 	otelexporter "github.com/nokia-steward/bgp-routing-security-monitor/internal/otel"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/routetable"
@@ -115,6 +116,16 @@ type Server struct {
 	// progress (see publishChange); nil without an event engine. Owned by
 	// ingestLoop.
 	rtrBatch *events.RTRBatch
+	// impactCollector follows the revalidation pass in progress for RTR
+	// update impact (see finishImpact); owned by ingestLoop. impactHistory
+	// keeps the records for /api/v1/rtr/impact.
+	impactCollector *impact.Collector
+	impactHistory   *impact.History
+	impactCfg       impact.Config
+	// rpkiRestored: the RPKI stores were restored from a snapshot, so a
+	// cache's first sync replaces restored data (cause snapshot_restore).
+	// Set before the RTR clients start.
+	rpkiRestored bool
 	// Owned by ingestLoop: the revalidation pass in progress, and whether
 	// another was requested after it started and must follow it.
 	revalidation    *validation.Revalidation
@@ -240,6 +251,13 @@ func New(cfg *config.Config, log *slog.Logger) (*Server, error) {
 	srv.apiSrv.SetROVExplainer(engine)
 	srv.rtrRegistry = &rtr.Registry{}
 	srv.apiSrv.SetExplainer(&explain.Builder{Engine: engine, ASPA: aspaStore, Caches: srv.rtrRegistry})
+	history := cfg.RTR.Impact.History
+	if history < 1 {
+		history = impact.DefaultHistory
+	}
+	srv.impactHistory = impact.NewHistory(history)
+	srv.impactCfg = impact.Config{Top: cfg.RTR.Impact.Top}
+	srv.apiSrv.SetImpactHistory(srv.impactHistory)
 
 	// Phase 2b: what-if + recommender
 	sim := whatif.NewSimulator(table)
@@ -627,11 +645,12 @@ func (s *Server) ingestLoop(ctx context.Context) {
 // the client stopped.
 func (s *Server) wireRTRClient(client *rtr.Client, addr string) {
 	client.SetOnUpdate(func(d *store.Delta) {
-		s.requestRTRUpdate(rtrUpdate{cache: addr, serial: client.Serial()}, d)
+		s.requestRTRUpdate(rtrUpdate{cache: addr, serial: client.Serial(), delta: s.impactDelta(d)}, d)
 	})
 	for _, reason := range telemetry.DisconnectReasons {
 		metrics.RTRDisconnectsTotal.WithLabelValues(addr, string(reason))
 	}
+	metrics.InitRTRUpdateImpact(addr)
 	client.SetOnDisconnect(func(reason telemetry.DisconnectReason) {
 		s.rtrMu.Lock()
 		s.rtrStates[addr] = 0
@@ -685,7 +704,22 @@ func (s *Server) noteASPASource(addr string, v2 bool) {
 	} else {
 		s.log.Warn("ASPA verification off: no RTR cache has synced at protocol version 2", "cache", addr)
 	}
-	s.RequestRevalidation()
+	// The full pass this asks for is reported as cache addr's doing, with
+	// cause aspa_availability: it can move every route.
+	u := &store.Update{Cause: store.UpdateCauseASPAAvailability, CacheID: addr, EndOfDataAt: time.Now().UTC()}
+	if ci, ok := s.rtrRegistry.Cache(addr); ok {
+		u.Owner, u.SessionID, u.SerialTo, u.ProtocolVersion = ci.Owner, ci.SessionID, ci.Serial, ci.ProtocolVersion
+		// The cache's data, unchanged by this: totals and fingerprint
+		// as they are (Client.DataFingerprint).
+		u.VRPTotalBefore = int(s.vrpStore.OwnerCount(ci.Owner))
+		u.ASPATotalBefore = s.aspaStore.OwnerCount(ci.Owner)
+		u.VRPTotalAfter, u.ASPATotalAfter = u.VRPTotalBefore, u.ASPATotalBefore
+		fp := s.vrpStore.OwnerFingerprint(ci.Owner).Add(s.aspaStore.OwnerFingerprint(ci.Owner)).String()
+		u.FingerprintFrom, u.FingerprintTo = fp, fp
+	}
+	d := store.FullDelta()
+	d.Update = u
+	s.requestRTRUpdate(rtrUpdate{cache: addr, serial: u.SerialTo, delta: d}, store.FullDelta())
 }
 
 // RequestRevalidation asks ingestLoop to revalidate every route against the
@@ -766,6 +800,13 @@ func (s *Server) startRevalidation() {
 	}
 	s.revalidateStart = time.Now()
 	s.startRTRBatch(updates)
+	var deltas []*store.Delta
+	for _, u := range updates {
+		if u.delta != nil {
+			deltas = append(deltas, u.delta)
+		}
+	}
+	s.impactCollector = impact.NewCollector(s.impactCfg, deltas)
 	s.revalidation = s.engine.NewDeltaRevalidation(d)
 	s.revalidation.OnChange = s.notifyRevalidated
 	s.revalidating.Store(true)
@@ -784,6 +825,7 @@ func (s *Server) notifyRevalidated(old, updated *types.Route) {
 		old.ROV.State == updated.ROV.State && old.ASPA.State == updated.ASPA.State {
 		return
 	}
+	s.impactCollector.Add(old, updated)
 	s.publishChange(old, updated, metrics.SourceRTR)
 }
 
@@ -827,6 +869,7 @@ func (s *Server) stepRevalidation() {
 	metrics.RevalidationRoutesTotal.WithLabelValues(mode, metrics.RevalidationResultChecked).Add(float64(rv.Checked))
 	metrics.RevalidationRoutesTotal.WithLabelValues(mode, metrics.RevalidationResultChanged).Add(float64(rv.Changed))
 	s.flushRTRBatch()
+	s.finishImpact(rv, took)
 	s.revalidation = nil
 	s.revalidationPasses.Add(1)
 	if s.revalidateAgain {
@@ -1058,6 +1101,7 @@ func (s *Server) restoreSnapshots() {
 		s.vrpStore.Restore(vrps)
 		s.aspaStore.Restore(aspas)
 		vrpsRestored = len(vrps) > 0
+		s.rpkiRestored = len(vrps)+len(aspas) > 0
 		s.log.Info("restored RPKI snapshot",
 			"vrps", len(vrps), "aspas", len(aspas), "serial", serial)
 	}
@@ -1229,6 +1273,9 @@ func (s *Server) newRTRClient(cache config.RTRCacheConfig, expireOverride uint32
 		return nil, err
 	}
 	client.SetVersionReprobeInterval(s.cfg.RTR.VersionReprobeInterval)
+	if s.cfg.RTR.Impact.Items > 0 { // 0: a Config not from Load (tests)
+		client.SetImpactItems(s.cfg.RTR.Impact.Items)
+	}
 	client.SetExpireOverride(expireOverride)
 	return client, nil
 }
