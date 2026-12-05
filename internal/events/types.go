@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/external"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/impact"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
 )
 
@@ -41,13 +42,20 @@ const (
 	// set it served earlier (an anycast reconnect to a lagging node, say).
 	// Data says which; Route is nil. Only notification actions run for it.
 	EventTypeRTRDataRegressed EventType = "rtr_data_regressed"
+	// EventTypeRTRUpdateImpact stands for one RTR update's impact: the
+	// records it changed at its cache and the routes it moved (an
+	// impact.Record, in Impact). It goes, once per update, to the rules
+	// with an rtr_update_impact trigger whose thresholds it reaches. Route
+	// is nil. Only notification actions run for it.
+	EventTypeRTRUpdateImpact EventType = "rtr_update_impact"
 )
 
 // notificationOnly reports whether events of type t reach notification
 // actions only (webhook, log), never FlowSpec: they are about an RTR cache
 // or many routes, not one route.
 func notificationOnly(t EventType) bool {
-	return t == EventTypeRTRBulkChange || t == EventTypeRTRStale || t == EventTypeRTRDataRegressed
+	return t == EventTypeRTRBulkChange || t == EventTypeRTRStale || t == EventTypeRTRDataRegressed ||
+		t == EventTypeRTRUpdateImpact
 }
 
 // DataChange is what an rtr_stale or rtr_data_regressed event reports about
@@ -135,6 +143,15 @@ type Event struct {
 	// Data is set on EventTypeRTRStale and EventTypeRTRDataRegressed events
 	// only. CacheName names the cache; Serial is its serial.
 	Data *DataChange
+	// UpdateIDs are the update_ids (store.Update.ID) of the RTR updates the
+	// event is about: the update an rtr_update_impact event reports, the
+	// updates of an rtr_bulk_change event's pass, and the update whose data
+	// an rtr_stale or rtr_data_regressed event observed. They join the
+	// three with each other and with /api/v1/rtr/impact.
+	UpdateIDs []string
+	// Impact is set on EventTypeRTRUpdateImpact events only: the update's
+	// record, which the event's consumers must not modify.
+	Impact *impact.Record
 	// GlobalVisibility is attached by the global-correlate action when a
 	// matching rule includes one. Nil when no correlation ran, which is the
 	// case for every rule that does not opt in.

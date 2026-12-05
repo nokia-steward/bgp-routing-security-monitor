@@ -188,6 +188,57 @@ var (
 		Buckets: []float64{.001, .01, .1, .5, 1, 2.5, 5, 10, 30, 60, 120},
 	}, []string{"mode"})
 
+	// RTR update impact (raven rtr impact): one observation per RTR update
+	// that changed a cache's data. Label cache, as every raven_rtr_* metric
+	// (its value is the cache_id). Every other label takes values from a
+	// fixed set, so a cache has at most 76 counter series and one
+	// histogram; prefixes and ASNs are never labels.
+
+	// RTR updates. Labels: cache, sync_type (incremental, full, none: an
+	// aspa_availability pass).
+	RTRUpdatesTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "raven_rtr_updates_total",
+		Help: "RTR updates that changed a cache's data, by sync type.",
+	}, []string{"cache", "sync_type"})
+
+	// Records RTR updates changed at their cache. Labels: cache, kind
+	// (vrp, aspa), op (announced, withdrawn for vrp; added, changed,
+	// removed for aspa).
+	RTRUpdateRecordsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "raven_rtr_update_records_total",
+		Help: "Records RTR updates changed at their cache, by kind and operation.",
+	}, []string{"cache", "kind", "op"})
+
+	// Masked changes: records an update changed at its cache that left the
+	// union of caches as it was. Labels: cache, kind (vrp_withdrawn,
+	// vrp_announced, aspa).
+	RTRUpdateMaskedRecordsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "raven_rtr_update_masked_records_total",
+		Help: "Records RTR updates changed at their cache that another cache masked, by kind.",
+	}, []string{"cache", "kind"})
+
+	// Routes RTR updates moved, by state transition. Labels: cache,
+	// dimension (rov, aspa, posture), from, to. Created on first use: at
+	// most 62 per cache (12 ROV, 20 ASPA, 30 posture transitions).
+	RTRUpdateRouteTransitionsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "raven_rtr_update_route_transitions_total",
+		Help: "Routes RTR updates moved, by dimension and state transition.",
+	}, []string{"cache", "dimension", "from", "to"})
+
+	// Routes RTR updates moved, by class (coverage_lost, newly_invalid,
+	// coverage_gained, invalid_cleared). Label: cache.
+	RTRUpdateRouteClassesTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "raven_rtr_update_route_classes_total",
+		Help: "Routes RTR updates moved, by class of change.",
+	}, []string{"cache", "class"})
+
+	// Routes each RTR update moved. Label: cache.
+	RTRUpdateRoutesChanged = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "raven_rtr_update_routes_changed",
+		Help:    "Routes each RTR update changed the ROV state, ASPA state or posture of.",
+		Buckets: []float64{0, 1, 10, 100, 1000, 10000, 100000, 1000000},
+	}, []string{"cache"})
+
 	// Routes handled by revalidation passes. Labels: mode (incremental,
 	// full), result (checked, changed).
 	RevalidationRoutesTotal = promauto.NewCounterVec(prometheus.CounterOpts{
@@ -373,4 +424,30 @@ func SetRTRData(cache string, age time.Duration, staleState string) {
 		}
 		RTRStale.WithLabelValues(cache, state).Set(v)
 	}
+}
+
+// RTR update impact label values.
+var (
+	RTRUpdateSyncTypes   = []string{"incremental", "full", "none"}
+	RTRUpdateRecordOps   = [][2]string{{"vrp", "announced"}, {"vrp", "withdrawn"}, {"aspa", "added"}, {"aspa", "changed"}, {"aspa", "removed"}}
+	RTRUpdateMaskedKinds = []string{"vrp_withdrawn", "vrp_announced", "aspa"}
+	RTRUpdateClasses     = []string{"coverage_lost", "newly_invalid", "coverage_gained", "invalid_cleared"}
+)
+
+// InitRTRUpdateImpact creates cache's RTR update impact series, other than
+// the transitions, at 0, so they exist before its first update.
+func InitRTRUpdateImpact(cache string) {
+	for _, st := range RTRUpdateSyncTypes {
+		RTRUpdatesTotal.WithLabelValues(cache, st)
+	}
+	for _, op := range RTRUpdateRecordOps {
+		RTRUpdateRecordsTotal.WithLabelValues(cache, op[0], op[1])
+	}
+	for _, k := range RTRUpdateMaskedKinds {
+		RTRUpdateMaskedRecordsTotal.WithLabelValues(cache, k)
+	}
+	for _, c := range RTRUpdateClasses {
+		RTRUpdateRouteClassesTotal.WithLabelValues(cache, c)
+	}
+	RTRUpdateRoutesChanged.WithLabelValues(cache)
 }

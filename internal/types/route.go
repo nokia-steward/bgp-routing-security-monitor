@@ -1,8 +1,10 @@
 package types
 
 import (
+	"cmp"
 	"fmt"
 	"net/netip"
+	"slices"
 	"time"
 )
 
@@ -616,6 +618,24 @@ type VRP struct {
 	ASN       uint32
 	MaxLength uint8
 }
+
+// CompareVRPs orders VRPs by address family and address (IPv4 first), then
+// prefix length, ASN and maxLength.
+func CompareVRPs(a, b VRP) int {
+	if c := a.Prefix.Addr().Compare(b.Prefix.Addr()); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.Prefix.Bits(), b.Prefix.Bits()); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.ASN, b.ASN); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.MaxLength, b.MaxLength)
+}
+
+// SortVRPs sorts v in CompareVRPs order.
+func SortVRPs(v []VRP) { slices.SortFunc(v, CompareVRPs) }
 
 // ─── ASPA (draft-ietf-sidrops-aspa-verification) ───
 

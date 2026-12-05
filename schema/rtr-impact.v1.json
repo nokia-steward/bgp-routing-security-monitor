@@ -1,0 +1,834 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/nokia-steward/bgp-routing-security-monitor/blob/main/schema/rtr-impact.v1.json",
+  "title": "RTR update impact, schema_version 1",
+  "description": "The answer of GET /api/v1/rtr/impact and raven rtr impact --format json: one record per RTR update raven serve applied. See design/rtr-impact.md and docs/user-guide/cli-reference.md. Within version 1 changes are additive only; consumers must ignore fields they do not know. This schema lists exactly what version 1 emits, and is strict (additionalProperties false) so that RAVEN's own tests catch drift.",
+  "$ref": "#/$defs/response",
+  "$defs": {
+    "vrp": {
+      "type": "object",
+      "description": "A VRP.",
+      "properties": {
+        "prefix": {
+          "type": "string",
+          "description": "Prefix, canonical form."
+        },
+        "asn": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Origin AS."
+        },
+        "max_length": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "maxLength."
+        }
+      },
+      "required": [
+        "prefix",
+        "asn",
+        "max_length"
+      ],
+      "additionalProperties": false
+    },
+    "transition": {
+      "type": "object",
+      "description": "Routes whose state in one dimension went from one state to another.",
+      "properties": {
+        "dimension": {
+          "enum": [
+            "rov",
+            "aspa",
+            "posture"
+          ],
+          "description": "rov, aspa or posture."
+        },
+        "from": {
+          "enum": [
+            "not_evaluated",
+            "valid",
+            "invalid",
+            "not_found",
+            "unknown",
+            "unverifiable",
+            "secured",
+            "origin-only",
+            "path-suspect",
+            "path-only",
+            "unverified",
+            "origin-invalid"
+          ],
+          "description": "State before. ROV and ASPA states are snake_case; postures keep their names."
+        },
+        "to": {
+          "enum": [
+            "not_evaluated",
+            "valid",
+            "invalid",
+            "not_found",
+            "unknown",
+            "unverifiable",
+            "secured",
+            "origin-only",
+            "path-suspect",
+            "path-only",
+            "unverified",
+            "origin-invalid"
+          ],
+          "description": "State after."
+        },
+        "routes": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Routes."
+        }
+      },
+      "required": [
+        "dimension",
+        "from",
+        "to",
+        "routes"
+      ],
+      "additionalProperties": false
+    },
+    "record": {
+      "type": "object",
+      "description": "One RTR update's impact.",
+      "properties": {
+        "schema_version": {
+          "type": "integer",
+          "const": 1,
+          "description": "Version of this format."
+        },
+        "update_id": {
+          "type": "string",
+          "description": "<cache_id>/<session_id>/<serial>, with :<cause> appended for aspa_availability. The same RTR update has the same update_id in raven serve's events and in raven rtr monitor's NDJSON."
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Monotonic per raven serve process."
+        },
+        "cause": {
+          "enum": [
+            "rtr_update",
+            "aspa_availability",
+            "snapshot_restore"
+          ],
+          "description": "What made the update."
+        },
+        "cache_id": {
+          "type": "string",
+          "description": "The cache (rtr.caches[].address)."
+        },
+        "session_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535,
+          "description": "RTR session of the End of Data."
+        },
+        "previous_session_id": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 65535,
+          "description": "Session the cache's data was from before; null for its first sync."
+        },
+        "session_changed": {
+          "type": "boolean",
+          "description": "The cache came back with another session ID."
+        },
+        "serial_from": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Serial of the data before (in previous_session_id's session); null before the first sync, and for aspa_availability."
+        },
+        "serial_to": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Serial of the End of Data."
+        },
+        "sync_type": {
+          "enum": [
+            "incremental",
+            "full",
+            null
+          ],
+          "description": "null for aspa_availability."
+        },
+        "full_sync_reason": {
+          "enum": [
+            "first_sync",
+            "reconnect",
+            "cache_reset",
+            "self_heal",
+            null
+          ],
+          "description": "Why the full sync; null for an incremental one."
+        },
+        "protocol_version": {
+          "type": "integer",
+          "enum": [
+            0,
+            1,
+            2
+          ],
+          "description": "RTR version of the session."
+        },
+        "end_of_data_at": {
+          "type": "string",
+          "description": "When the update landed.",
+          "format": "date-time"
+        },
+        "revalidated_at": {
+          "type": "string",
+          "description": "When its revalidation pass finished.",
+          "format": "date-time"
+        },
+        "anomaly_window": {
+          "enum": [
+            "included",
+            "excluded_full_sync",
+            "not_applicable"
+          ],
+          "description": "Whether the anomaly detector evaluates the update: it skips full syncs."
+        },
+        "records": {
+          "$ref": "#/$defs/records"
+        },
+        "masked": {
+          "$ref": "#/$defs/masked"
+        },
+        "impact": {
+          "$ref": "#/$defs/impact"
+        }
+      },
+      "required": [
+        "schema_version",
+        "update_id",
+        "seq",
+        "cause",
+        "cache_id",
+        "session_id",
+        "previous_session_id",
+        "session_changed",
+        "serial_from",
+        "serial_to",
+        "sync_type",
+        "full_sync_reason",
+        "protocol_version",
+        "end_of_data_at",
+        "revalidated_at",
+        "anomaly_window",
+        "records",
+        "masked",
+        "impact"
+      ],
+      "additionalProperties": false
+    },
+    "records": {
+      "type": "object",
+      "description": "What the update changed in its cache's own records.",
+      "properties": {
+        "data_fingerprint_from": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{32}$",
+          "description": "The cache's data fingerprint before (RTR telemetry's data_fingerprint: an order-independent sum of record hashes, not the SHA-256 digests of the RP-health summary); null before its first sync."
+        },
+        "data_fingerprint_to": {
+          "type": "string",
+          "description": "The cache's data fingerprint after.",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "vrp": {
+          "type": "object",
+          "properties": {
+            "announced": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "VRPs the cache came to hold."
+            },
+            "withdrawn": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "VRPs it stopped holding."
+            },
+            "total_before": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Its VRPs before."
+            },
+            "total_after": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Its VRPs after."
+            },
+            "announced_items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/vrp"
+              },
+              "description": "Up to rtr.impact.items of the announced, sorted."
+            },
+            "withdrawn_items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/vrp"
+              },
+              "description": "Up to rtr.impact.items of the withdrawn, sorted."
+            },
+            "items_truncated": {
+              "type": "boolean",
+              "description": "A list is shorter than its count."
+            }
+          },
+          "required": [
+            "announced",
+            "withdrawn",
+            "total_before",
+            "total_after",
+            "announced_items",
+            "withdrawn_items",
+            "items_truncated"
+          ],
+          "additionalProperties": false
+        },
+        "aspa": {
+          "type": "object",
+          "properties": {
+            "added": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Customers whose record the cache came to hold."
+            },
+            "changed": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Customers whose providers changed."
+            },
+            "removed": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Customers whose record it stopped holding."
+            },
+            "total_before": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Its records before."
+            },
+            "total_after": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Its records after."
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "customer_asn": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Customer AS."
+                  },
+                  "change": {
+                    "enum": [
+                      "added",
+                      "changed",
+                      "removed"
+                    ],
+                    "description": "Kind of change."
+                  },
+                  "providers_added": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "description": "Providers gained, sorted."
+                  },
+                  "providers_removed": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "description": "Providers lost, sorted."
+                  },
+                  "providers_before_count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Providers before."
+                  },
+                  "providers_after_count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Providers after."
+                  }
+                },
+                "required": [
+                  "customer_asn",
+                  "change",
+                  "providers_added",
+                  "providers_removed",
+                  "providers_before_count",
+                  "providers_after_count"
+                ],
+                "additionalProperties": false
+              },
+              "description": "Up to rtr.impact.items changes, as provider diffs."
+            },
+            "items_truncated": {
+              "type": "boolean",
+              "description": "The list is shorter than the count."
+            }
+          },
+          "required": [
+            "added",
+            "changed",
+            "removed",
+            "total_before",
+            "total_after",
+            "items",
+            "items_truncated"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "data_fingerprint_from",
+        "data_fingerprint_to",
+        "vrp",
+        "aspa"
+      ],
+      "additionalProperties": false
+    },
+    "masked": {
+      "type": "object",
+      "description": "Changes at the cache that the union of caches did not see.",
+      "properties": {
+        "caches_compared": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Other caches that had synced: 0 means nothing to compare with."
+        },
+        "vrp_withdrawn_still_held": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "VRPs withdrawn here that another cache still holds."
+        },
+        "vrp_announced_already_held": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "VRPs announced here that another cache already held."
+        },
+        "aspa_masked": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "ASPA changes here that left the union as it was."
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "vrp_withdrawn",
+                  "vrp_announced",
+                  "aspa"
+                ],
+                "description": "Kind of masked change."
+              },
+              "vrp": {
+                "$ref": "#/$defs/vrp"
+              },
+              "customer_asn": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "ASPA customer."
+              },
+              "held_by": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "cache_ids still holding the record; snapshot for restored data."
+              }
+            },
+            "required": [
+              "kind",
+              "held_by"
+            ],
+            "additionalProperties": false
+          },
+          "description": "Up to rtr.impact.items masked changes."
+        },
+        "items_truncated": {
+          "type": "boolean",
+          "description": "The list is shorter than the counts."
+        }
+      },
+      "required": [
+        "caches_compared",
+        "vrp_withdrawn_still_held",
+        "vrp_announced_already_held",
+        "aspa_masked",
+        "items",
+        "items_truncated"
+      ],
+      "additionalProperties": false
+    },
+    "impact": {
+      "type": "object",
+      "description": "The routes the update moved.",
+      "properties": {
+        "attribution": {
+          "enum": [
+            "exact",
+            "shared"
+          ],
+          "description": "shared: the pass covered several updates and some route could be either's."
+        },
+        "shared_with": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "update_ids of the other updates in the same pass."
+        },
+        "pass": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "enum": [
+                "incremental",
+                "full"
+              ],
+              "description": "Pass mode."
+            },
+            "candidates": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Routes the pass selected."
+            },
+            "revalidated": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Routes it revalidated."
+            },
+            "changed": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Routes it replaced."
+            },
+            "skipped_superseded": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Routes superseded first."
+            },
+            "aspa_scanned": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Routes the ASPA scan examined."
+            },
+            "took_ns": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Pass duration."
+            }
+          },
+          "required": [
+            "mode",
+            "candidates",
+            "revalidated",
+            "changed",
+            "skipped_superseded",
+            "aspa_scanned",
+            "took_ns"
+          ],
+          "additionalProperties": false
+        },
+        "routes_changed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Routes, in every RIB, whose ROV state, ASPA state or posture changed."
+        },
+        "default_view_routes_changed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Of those, in the default view."
+        },
+        "classes": {
+          "type": "object",
+          "properties": {
+            "coverage_lost": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "ROV valid/invalid to not_found, or ASPA valid/invalid to unknown."
+            },
+            "newly_invalid": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "To invalid, in ROV or ASPA."
+            },
+            "coverage_gained": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "ROV not_found to valid, ASPA unknown to valid."
+            },
+            "invalid_cleared": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Invalid to valid, in ROV or ASPA."
+            }
+          },
+          "required": [
+            "coverage_lost",
+            "newly_invalid",
+            "coverage_gained",
+            "invalid_cleared"
+          ],
+          "additionalProperties": false
+        },
+        "transitions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/transition"
+          },
+          "description": "Every transition, by dimension, most routes first."
+        },
+        "top_vrps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "vrp": {
+                "$ref": "#/$defs/vrp"
+              },
+              "change": {
+                "enum": [
+                  "withdrawn",
+                  "announced"
+                ],
+                "description": "Left or joined the routes' covering set."
+              },
+              "routes": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Routes."
+              }
+            },
+            "required": [
+              "vrp",
+              "change",
+              "routes"
+            ],
+            "additionalProperties": false
+          },
+          "description": "The VRPs that moved the most routes."
+        },
+        "by_peer": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "router": {
+                "type": "string",
+                "description": "Monitored router."
+              },
+              "router_name": {
+                "type": "string",
+                "description": "Its BMP sysName."
+              },
+              "peer": {
+                "type": "string",
+                "description": "Peer address."
+              },
+              "peer_asn": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Peer AS."
+              },
+              "routes_changed": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Routes."
+              },
+              "by_rib": {
+                "type": "object",
+                "description": "Routes by RIB name.",
+                "additionalProperties": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "transitions": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/transition"
+                },
+                "description": "The peer's transitions."
+              }
+            },
+            "required": [
+              "router",
+              "peer",
+              "peer_asn",
+              "routes_changed",
+              "by_rib",
+              "transitions"
+            ],
+            "additionalProperties": false
+          },
+          "description": "Top routers and peers by routes changed."
+        },
+        "top_prefixes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "prefix": {
+                "type": "string",
+                "description": "Prefix."
+              },
+              "origin_asn": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Origin AS."
+              },
+              "routes": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Routes."
+              },
+              "transitions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "dimension:from->to labels."
+              }
+            },
+            "required": [
+              "prefix",
+              "origin_asn",
+              "routes"
+            ],
+            "additionalProperties": false
+          },
+          "description": "Top prefixes by routes changed."
+        },
+        "top_origin_asns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "asn": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Origin AS."
+              },
+              "routes": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Routes."
+              }
+            },
+            "required": [
+              "asn",
+              "routes"
+            ],
+            "additionalProperties": false
+          },
+          "description": "Top origin ASes by routes changed."
+        },
+        "lists_truncated": {
+          "type": "boolean",
+          "description": "A list holds fewer entries than there were."
+        },
+        "top_lists_approximate": {
+          "type": "boolean",
+          "description": "top_vrps, top_prefixes or top_origin_asns came from a bounded counter that evicted: counts may be overestimates."
+        }
+      },
+      "required": [
+        "attribution",
+        "shared_with",
+        "pass",
+        "routes_changed",
+        "default_view_routes_changed",
+        "classes",
+        "transitions",
+        "top_vrps",
+        "by_peer",
+        "top_prefixes",
+        "top_origin_asns",
+        "lists_truncated",
+        "top_lists_approximate"
+      ],
+      "additionalProperties": false
+    },
+    "response": {
+      "type": "object",
+      "description": "GET /api/v1/rtr/impact.",
+      "properties": {
+        "schema_version": {
+          "type": "integer",
+          "const": 1,
+          "description": "Version of this format."
+        },
+        "history": {
+          "type": "object",
+          "properties": {
+            "capacity": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Records kept (rtr.impact.history)."
+            },
+            "held": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Records held."
+            },
+            "oldest_at": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time",
+              "description": "End of Data of the oldest record."
+            }
+          },
+          "required": [
+            "capacity",
+            "held",
+            "oldest_at"
+          ],
+          "additionalProperties": false
+        },
+        "updates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/record"
+          },
+          "description": "Records, newest first."
+        }
+      },
+      "required": [
+        "schema_version",
+        "history",
+        "updates"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

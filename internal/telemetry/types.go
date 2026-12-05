@@ -128,6 +128,14 @@ type SessionEvent struct {
 	// of RAVENs before it.
 	DataFingerprint string `json:"data_fingerprint,omitempty"`
 
+	// SessionID and UpdateID are set on sync events: the session of the End
+	// of Data, and the update_id of the update whose data the sync holds
+	// ("<cache>/<session_id>/<serial>", as raven serve's RTR update impact
+	// names it: a sync that brought nothing new has the same update_id as
+	// the one that did). Absent from records of RAVENs before them.
+	SessionID *uint16 `json:"session_id,omitempty"`
+	UpdateID  string  `json:"update_id,omitempty"`
+
 	// SerialChanged is set on sync events: whether the serial differs from
 	// the previous sync's, i.e. whether the cache had anything new. A poll
 	// of a quiet cache completes a sync with SerialChanged false.

@@ -284,6 +284,16 @@
           "type": "string",
           "pattern": "^[0-9a-f]{32}$",
           "description": "The cache's data set as of this sync, VRPs and ASPA records, as an order-independent fingerprint: 32 hex digits, equal for equal sets whatever order or session they came in. Staleness and data_regressed compare these, not serials. Absent from records of RAVENs before it."
+        },
+        "session_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535,
+          "description": "RTR session ID of the End of Data. Absent from records of RAVENs before it."
+        },
+        "update_id": {
+          "type": "string",
+          "description": "update_id of the update whose data the sync holds: \"<cache>/<session_id>/<serial>\". A sync that brought nothing new has the update_id of the one that did. raven serve's RTR update impact names updates the same way. Absent from records of RAVENs before it."
         }
       },
       "required": [
@@ -687,6 +697,10 @@
           "additionalProperties": {
             "type": "number"
           }
+        },
+        "update_id": {
+          "type": "string",
+          "description": "update_id of the RTR update whose data the record observed: \"<cache>/<session_id>/<serial>\", as raven serve's RTR update impact (/api/v1/rtr/impact) and its rtr_update_impact, rtr_bulk_change, rtr_stale and rtr_data_regressed events name it. Absent from records of RAVENs before it, and on anomalies that are not about a sync."
         }
       },
       "required": [
@@ -1274,6 +1288,10 @@
             "disconnected"
           ],
           "description": "The cache's connection state when the episode began. connected: the cache answers, serving data that does not change. disconnected: the cache cannot be reached (no session) while its last data, still in use, ages. A disconnected cache that reconnects with the same data stays in the episode."
+        },
+        "update_id": {
+          "type": "string",
+          "description": "update_id of the RTR update whose data the record observed: \"<cache>/<session_id>/<serial>\", as raven serve's RTR update impact (/api/v1/rtr/impact) and its rtr_update_impact, rtr_bulk_change, rtr_stale and rtr_data_regressed events name it. Absent from records of RAVENs before it, and on anomalies that are not about a sync."
         }
       },
       "required": [
@@ -1379,6 +1397,10 @@
           "type": "integer",
           "minimum": 0,
           "description": "That sync's net change, as on its sync record."
+        },
+        "update_id": {
+          "type": "string",
+          "description": "update_id of the RTR update whose data the record observed: \"<cache>/<session_id>/<serial>\", as raven serve's RTR update impact (/api/v1/rtr/impact) and its rtr_update_impact, rtr_bulk_change, rtr_stale and rtr_data_regressed events name it. Absent from records of RAVENs before it, and on anomalies that are not about a sync."
         }
       },
       "required": [
@@ -1459,6 +1481,10 @@
           "type": "integer",
           "minimum": 0,
           "description": "Nanoseconds from last_current to this record."
+        },
+        "update_id": {
+          "type": "string",
+          "description": "update_id of the RTR update whose data the record observed: \"<cache>/<session_id>/<serial>\", as raven serve's RTR update impact (/api/v1/rtr/impact) and its rtr_update_impact, rtr_bulk_change, rtr_stale and rtr_data_regressed events name it. Absent from records of RAVENs before it, and on anomalies that are not about a sync."
         }
       },
       "required": [

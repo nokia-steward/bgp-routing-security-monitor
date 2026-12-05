@@ -547,6 +547,9 @@ func TestCompareSingleCacheOutputUnchanged(t *testing.T) {
 			for _, f := range []string{"timestamp", "sync_duration_ns", "interval_since_ns", "error_text"} {
 				delete(rec, f)
 			}
+			if id, ok := rec["update_id"].(string); ok {
+				rec["update_id"] = strings.Replace(id, rec["cache"].(string), "C", 1)
+			}
 			rec["cache"] = "C"
 			for _, f := range []string{"raw", "z_scores"} {
 				if mm, ok := rec[f].(map[string]any); ok {

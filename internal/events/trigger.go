@@ -162,6 +162,43 @@ func (t *RTRDataRegressedTrigger) Matches(event Event) bool {
 	return event.Type == EventTypeRTRDataRegressed
 }
 
+// RTRUpdateImpactTrigger fires on rtr_update_impact events that reach any of
+// its thresholds (a threshold of 0 is off): routes whose coverage was lost
+// (impact.Classes), routes newly invalid, routes changed at all, and masked
+// changes. FullSyncs false skips full syncs. The defaults
+// (DefaultImpactTrigger) are provisional: validated only on an 18-route lab,
+// to be tuned on a full-table deployment.
+type RTRUpdateImpactTrigger struct {
+	MinCoverageLost  int
+	MinNewlyInvalid  int
+	MinRoutesChanged int
+	MinMasked        int
+	FullSyncs        bool
+}
+
+// DefaultImpactTrigger is the rtr_update_impact trigger with no threshold
+// set: 10 routes losing coverage, or 10 newly invalid; full syncs included.
+// Provisional (see RTRUpdateImpactTrigger).
+var DefaultImpactTrigger = RTRUpdateImpactTrigger{MinCoverageLost: 10, MinNewlyInvalid: 10, FullSyncs: true}
+
+// Matches returns true for an rtr_update_impact event that reaches a
+// threshold.
+func (t *RTRUpdateImpactTrigger) Matches(event Event) bool {
+	r := event.Impact
+	if event.Type != EventTypeRTRUpdateImpact || r == nil {
+		return false
+	}
+	if !t.FullSyncs && r.FullSyncReason != nil {
+		return false
+	}
+	im := r.Impact
+	masked := r.Masked.VRPWithdrawnStillHeld + r.Masked.VRPAnnouncedAlreadyHeld + r.Masked.ASPAMasked
+	return reached(t.MinCoverageLost, im.Classes.CoverageLost) || reached(t.MinNewlyInvalid, im.Classes.NewlyInvalid) ||
+		reached(t.MinRoutesChanged, im.RoutesChanged) || reached(t.MinMasked, masked)
+}
+
+func reached(threshold, n int) bool { return threshold > 0 && n >= threshold }
+
 // hasBulkTrigger reports whether t is, or contains, an rtr_bulk_change
 // trigger: whether its rule asked for bulk changes.
 func hasBulkTrigger(t Trigger) bool {

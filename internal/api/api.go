@@ -213,6 +213,8 @@ type Server struct {
 	rov ROVExplainer
 	// explainer serves /api/v1/routes/explain; nil answers 501.
 	explainer RouteExplainer
+	// impact serves /api/v1/rtr/impact; nil answers 501.
+	impact    ImpactSource
 	log       *slog.Logger
 	version   string
 	startTime time.Time
@@ -277,6 +279,7 @@ func NewServer(table *routetable.Table, bmpListen *bmp.Listener, vrpStore *store
 	s.mux.HandleFunc("/api/v1/peers", s.handlePeers)
 	s.mux.HandleFunc("/api/v1/status", s.handleStatus)
 	s.mux.HandleFunc("/api/v1/watch", s.handleWatch)
+	s.mux.HandleFunc("/api/v1/rtr/impact", s.handleImpact)
 	return s
 }
 

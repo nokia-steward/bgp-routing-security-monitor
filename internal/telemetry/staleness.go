@@ -121,6 +121,10 @@ type DataEvent struct {
 	Kind      DataEventKind
 	Timestamp time.Time
 	Cache     string
+	// UpdateID is the update_id of the update whose data the event
+	// observed: the cache's last sync's (SessionEvent.UpdateID). Empty for
+	// records of RAVENs before it.
+	UpdateID string
 
 	// Stale: the serial at detection; when the current data became current
 	// (LastChange), how long ago (Gap), the threshold (ExpectedGap), the
@@ -180,7 +184,8 @@ func (e DataEvent) Anomaly() *AnomalyEvent {
 	default:
 		return nil
 	}
-	return &AnomalyEvent{Timestamp: e.Timestamp, Cache: e.Cache, Category: "structural", Trigger: trigger, Severity: "high"}
+	return &AnomalyEvent{Timestamp: e.Timestamp, Cache: e.Cache, Category: "structural", Trigger: trigger, Severity: "high",
+		UpdateID: e.UpdateID}
 }
 
 // fpEntry is an earlier set: its fingerprint, when it was first and last
@@ -203,6 +208,8 @@ type staleEpisode struct {
 // cacheData is one cache's data state.
 type cacheData struct {
 	gaps *metricWindow // gaps between data changes, ns
+	// updateID is the last sync's update_id (SessionEvent.UpdateID).
+	updateID string
 
 	have         bool
 	current      string    // the current set's fingerprint
@@ -386,6 +393,7 @@ func (t *DataTracker) Observe(ev SessionEvent) []DataEvent {
 	// episode it ends was resolved.
 	reconnected := cd.droppedSinceSync
 	cd.connected, cd.droppedSinceSync = true, false
+	cd.updateID = ev.UpdateID
 	fp, changed, standIn := identity(cd, ev)
 	before := cd.serial
 	cd.serial = ev.Serial
@@ -448,7 +456,17 @@ func (t *DataTracker) Observe(ev SessionEvent) []DataEvent {
 	}
 	cd.totals = TotalsOf(ev)
 	cd.prune(now)
-	return append(out, t.releaseHeldLocked(now)...)
+	return t.stampLocked(append(out, t.releaseHeldLocked(now)...))
+}
+
+// stampLocked sets each event's UpdateID to its cache's last sync's.
+func (t *DataTracker) stampLocked(evs []DataEvent) []DataEvent {
+	for i := range evs {
+		if cd := t.caches[evs[i].Cache]; cd != nil && evs[i].UpdateID == "" {
+			evs[i].UpdateID = cd.updateID
+		}
+	}
+	return evs
 }
 
 // Tick evaluates every cache's data age at now, between syncs: a cache whose
@@ -470,7 +488,7 @@ func (t *DataTracker) Tick(now time.Time) []DataEvent {
 	for _, name := range names {
 		out = append(out, t.checkStaleLocked(name, t.caches[name], now)...)
 	}
-	return append(out, t.releaseHeldLocked(now)...)
+	return t.stampLocked(append(out, t.releaseHeldLocked(now)...))
 }
 
 func cacheState(cd *cacheData) string {

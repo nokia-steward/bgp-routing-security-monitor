@@ -20,12 +20,48 @@ the entries below.
   accept it (see Changed).
 - New alert RavenEventsDropped in `deploy/prometheus/raven-alerts.yml`;
   reload the rules.
+- `raven rtr monitor` NDJSON gains fields within `schema_version` 1: `sync`
+  records carry `session_id` and `update_id`, and `anomaly`, `stale`,
+  `stale_resolved` and `data_regressed` records carry `update_id`. Consumers
+  must already ignore unknown fields; one that validates against a copy of
+  `schema/rtr-monitor-ndjson.v1.json` should take the updated file (see
+  Added).
 - Adj-RIB-In routes from FRR 10.2 routers can change ASPA state on upgrade,
   most from `Invalid` to `Valid` or `Unknown`, and with them posture, from
   path-suspect to secured, origin-only or unverified: RAVEN no longer
   verifies the router's own AS that FRR puts first (see Fixed).
 
 ### Added
+- RTR update impact: `raven rtr impact` and `GET /api/v1/rtr/impact` show,
+  for each RTR update `raven serve` applied (an End of Data with a new
+  serial, or a full sync: reconnect, Cache Reset, self-healing resync), what
+  it changed and which routes it moved:
+  - **records:** the VRPs announced and withdrawn and the ASPA records
+    added, changed and removed at the update's cache (as provider diffs),
+    with totals and `data_fingerprint_from` / `_to`;
+  - **masked:** changes another cache's data covered, so that no route moved
+    (a cross-cache divergence);
+  - **impact:** the routes whose ROV state, ASPA state or posture changed,
+    by transition and class (`coverage_lost`, `newly_invalid`,
+    `coverage_gained`, `invalid_cleared`), the records that moved the most
+    routes, by router and peer, and the top prefixes and origin ASNs.
+  A full sync is reported against the state before it. The last
+  `rtr.impact.history` updates (default 256) are kept in memory. Format:
+  `schema/rtr-impact.v1.json`. Design: `design/rtr-impact.md`.
+- Event `rtr_update_impact` (trigger thresholds `min_coverage_lost`,
+  `min_newly_invalid`, `min_routes_changed`, `min_masked`, `full_syncs`;
+  provisional defaults 10, 10, off, off, true). Notification actions only.
+- Metrics `raven_rtr_updates_total`, `raven_rtr_update_records_total`,
+  `raven_rtr_update_masked_records_total`,
+  `raven_rtr_update_route_transitions_total`,
+  `raven_rtr_update_route_classes_total` and
+  `raven_rtr_update_routes_changed`, labelled `cache`.
+- `update_ids` on `rtr_update_impact`, `rtr_bulk_change`, `rtr_stale` and
+  `rtr_data_regressed` events (webhook and log). `raven rtr monitor`'s
+  NDJSON `sync` records gain `session_id` and `update_id`, and `anomaly`,
+  `stale`, `stale_resolved` and `data_regressed` records gain `update_id`
+  (additive; schema_version stays 1). The same update has the same ID in
+  both tools.
 - `raven explain --prefix <p>` and `GET /api/v1/routes/explain` say why each
   route with a prefix has its ROV state, ASPA state and posture:
   - **ROV:** the covering VRPs, each matched or not and why, and the

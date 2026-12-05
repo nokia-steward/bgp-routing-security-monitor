@@ -16,6 +16,9 @@ type CacheInfo struct {
 	// and its key in the ASPA store.
 	Owner  store.Owner
 	Serial uint32
+	// SessionID is the session of the last End of Data; 0 before the
+	// first sync.
+	SessionID uint16
 	// LastSerialChange is when an End of Data last brought a new serial;
 	// zero before the first sync.
 	LastSerialChange time.Time
@@ -53,9 +56,37 @@ func (r *Registry) Caches() []CacheInfo {
 			ID:               c.CacheID(),
 			Owner:            c.Owner(),
 			Serial:           c.Serial(),
+			SessionID:        c.SessionID(),
 			LastSerialChange: c.LastSerialChange(),
 			ProtocolVersion:  c.ProtocolVersion(),
 		})
 	}
 	return out
+}
+
+// CacheID returns the cache_id of the client that is owner o in the shared
+// stores; "" if none is.
+func (r *Registry) CacheID(o store.Owner) string {
+	if r == nil {
+		return ""
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, c := range r.clients {
+		if c.Owner() == o {
+			return c.CacheID()
+		}
+	}
+	return ""
+}
+
+// Cache returns the state of the cache with cache_id id, and whether there
+// is one.
+func (r *Registry) Cache(id string) (CacheInfo, bool) {
+	for _, ci := range r.Caches() {
+		if ci.ID == id {
+			return ci, true
+		}
+	}
+	return CacheInfo{}, false
 }
