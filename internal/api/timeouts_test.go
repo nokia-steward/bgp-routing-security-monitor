@@ -23,7 +23,12 @@ import (
 
 // socketBuffer is the socket buffer size the tests ask for on both ends, so
 // that a client that stops reading blocks the server's writes after tens of
-// kilobytes rather than the megabytes loopback autotuning allows.
+// kilobytes rather than the megabytes loopback autotuning allows. That holds
+// on Linux. macOS keeps the server's send buffer to it, but grows the
+// client's receive buffer whatever SO_RCVBUF says, up to
+// net.inet.tcp.autorcvbufmax (4 MB by default): there the server writes
+// some hundreds of kilobytes before a write blocks. A test that needs a
+// write to stall sends more than that (stallRoute).
 const socketBuffer = 8 << 10
 
 // smallBufferListener gives each accepted connection a small send buffer.
@@ -254,6 +259,23 @@ func watchRoute(i int) *types.Route {
 		Prefix: netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte(i >> 8), byte(i), 0}), 24), ASPath: []uint32{64500, 64501}}
 }
 
+// stallPathLen is the length of stallRoute's AS path.
+const stallPathLen = 2000
+
+// stallRoute is watchRoute with an AS path of stallPathLen ASNs, for a test
+// that needs a watcher's writes to stall: watchBuffer/2 of its events are
+// about 11 MB, more than loopback holds for a client that stops reading on
+// Linux or macOS (see socketBuffer). Those of watchRoute are about 200 KB,
+// which macOS holds: no write stalls, and the watcher is never dropped.
+func stallRoute(i int) *types.Route {
+	r := watchRoute(i)
+	r.ASPath = make([]uint32, stallPathLen)
+	for j := range r.ASPath {
+		r.ASPath[j] = 4200000000 + uint32(j)
+	}
+	return r
+}
+
 func watchers(s *Server) int {
 	s.watchMu.RLock()
 	defer s.watchMu.RUnlock()
@@ -279,7 +301,7 @@ func TestWatchSubscriberThatStopsReadingIsDropped(t *testing.T) {
 	// buffer holds.
 	const events = watchBuffer / 2
 	for i := range events {
-		s.NotifyRouteFrom(watchRoute(i), "bmp")
+		s.NotifyRouteFrom(stallRoute(i), "bmp")
 	}
 	waitExit(t, exited, "stalled watcher")
 	if watchers(s) != 0 {

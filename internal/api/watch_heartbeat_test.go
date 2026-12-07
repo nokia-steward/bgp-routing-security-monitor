@@ -395,7 +395,7 @@ func TestWatchSubscribersGauge(t *testing.T) {
 		t.Errorf("raven_watch_subscribers %v with one watcher, want 1", g)
 	}
 	for i := range watchBuffer / 2 {
-		s.NotifyRouteFrom(watchRoute(i), "bmp")
+		s.NotifyRouteFrom(stallRoute(i), "bmp")
 	}
 	waitExit(t, exited, "stalled watcher")
 	if g := subscribersGauge(t); g != 0 {
