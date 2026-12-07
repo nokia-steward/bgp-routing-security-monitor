@@ -28,7 +28,11 @@ type divergenceDoc struct {
 		SettleNS  int64          `json:"settle_ns"`
 		Counts    map[string]int `json:"counts"`
 		Settling  map[string]int `json:"settling"`
-		Items     int            `json:"items"`
+		// DataFingerprint is the cache's data_fingerprint as of the list.
+		DataFingerprint string `json:"data_fingerprint"`
+		Total           int    `json:"total"`
+		Truncated       bool   `json:"truncated"`
+		Items           int    `json:"items"`
 	} `json:"metadata"`
 	Items []map[string]any `json:"items"`
 }
@@ -38,13 +42,19 @@ type divergenceDoc struct {
 // name.
 func runCompareFiles(t *testing.T, srvs []*rtrtest.Server, detector *telemetry.Detector) (*compareRun, func() map[string]divergenceDoc) {
 	t.Helper()
+	return runCompareFilesCapped(t, srvs, detector, defaultDivergenceMaxItems)
+}
+
+// runCompareFilesCapped is runCompareFiles with --divergence-max-items.
+func runCompareFilesCapped(t *testing.T, srvs []*rtrtest.Server, detector *telemetry.Detector, maxItems int) (*compareRun, func() map[string]divergenceDoc) {
+	t.Helper()
 	dir := t.TempDir()
 	files, err := newDivergenceFiles(dir, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(files.close)
-	r := runCompareWith(t, srvs, testSettle, detector, func(set *monitorSet) { set.cmp.OnList(files.accept) })
+	r := runCompareWith(t, srvs, testSettle, detector, func(set *monitorSet) { set.cmp.OnList(files.accept, maxItems) })
 	return r, func() map[string]divergenceDoc {
 		t.Helper()
 		r.stop()
@@ -65,6 +75,18 @@ func runCompareFiles(t *testing.T, srvs []*rtrtest.Server, detector *telemetry.D
 			}
 			if doc.Metadata.Items != len(doc.Items) {
 				t.Errorf("%s: metadata says %d items, the list has %d", e.Name(), doc.Metadata.Items, len(doc.Items))
+			}
+			md := doc.Metadata
+			sum := 0
+			for _, n := range md.Counts {
+				sum += n
+			}
+			for _, n := range md.Settling {
+				sum += n
+			}
+			if md.Total != sum || md.Truncated != (md.Items < md.Total) || md.Items > md.Total || md.DataFingerprint == "" {
+				t.Errorf("%s: total %d truncated %v items %d, counts and settling %d, data_fingerprint %q",
+					e.Name(), md.Total, md.Truncated, md.Items, sum, md.DataFingerprint)
 			}
 			if info, err := e.Info(); err != nil || info.Mode().Perm() != 0o644 {
 				t.Errorf("%s: mode %v (%v), want 0644", e.Name(), info.Mode().Perm(), err)
@@ -288,7 +310,7 @@ func TestDivergenceFileWriteFailureIsNotFatal(t *testing.T) {
 	s[0].SetData(append(slices.Clone(baseVRPs), extraVRPs...), nil)
 	s[1].SetData(baseVRPs, nil)
 	r := runCompareWith(t, s, testSettle, telemetry.NewDetector(telemetry.DefaultAnomalyConfig()),
-		func(set *monitorSet) { set.cmp.OnList(files.accept) })
+		func(set *monitorSet) { set.cmp.OnList(files.accept, defaultDivergenceMaxItems) })
 	outlast()
 	r.tick(t, s[0])
 	r.waitRecords(t, "divergence", 2)
@@ -303,15 +325,139 @@ func TestDivergenceFileWriteFailureIsNotFatal(t *testing.T) {
 }
 
 func TestDivergenceFileName(t *testing.T) {
-	at := time.Date(2026, 11, 28, 17, 4, 5, 999, time.FixedZone("CET", 3600))
+	at := time.Date(2026, 11, 28, 17, 4, 5, 7_999_999, time.FixedZone("CET", 3600))
 	for cache, want := range map[string]string{
-		"rtr.example.net:3323": "rtr.example.net_3323-20261128T160405Z-divergence.json",
-		"[2001:db8::1]:3323":   "_2001_db8__1__3323-20261128T160405Z-divergence.json",
-		"../../etc/passwd:1":   ".._.._etc_passwd_1-20261128T160405Z-divergence.json",
+		"rtr.example.net:3323": "rtr.example.net_3323-20261128T160405.007Z-divergence.json",
+		"[2001:db8::1]:3323":   "_2001_db8__1__3323-20261128T160405.007Z-divergence.json",
+		"../../etc/passwd:1":   ".._.._etc_passwd_1-20261128T160405.007Z-divergence.json",
 	} {
 		got := divergenceFileName(&telemetry.DivergenceList{Cache: cache, Reason: telemetry.ListOnDivergence, Generated: at})
 		if got != want || got != filepath.Base(got) {
 			t.Errorf("%s: %q, want %q", cache, got, want)
 		}
+	}
+}
+
+// --divergence-max-items: a file of a cache with more differences lists
+// that many, taken from each kind in turn, and says how many there are in
+// all; the counts are of all of them.
+func TestDivergenceFileCapped(t *testing.T) {
+	s := newCaches(t, 2, 2, 2)
+	a, b, c := s[0], s[1], s[2]
+	setAll(s, baseVRPs, nil)
+	r, stop := runCompareFilesCapped(t, s, telemetry.NewDetector(telemetry.DefaultAnomalyConfig()), 10)
+
+	many := rtrtest.GenVRPs(5000, 30, 65002)
+	r.advance(t, a, rtrtest.Delta{AnnounceVRPs: many})
+	r.advance(t, b, rtrtest.Delta{AnnounceVRPs: many})
+	outlast()
+	r.advance(t, c, rtrtest.Delta{AnnounceVRPs: rtrtest.GenVRPs(9000, 3, 65003)})
+	divs := r.waitRecords(t, "divergence", 1)
+	files := stop()
+
+	doc, ok := files[divs[0]["items_file"].(string)]
+	if !ok {
+		t.Fatalf("no file %v among %v", divs[0]["items_file"], files)
+	}
+	md := doc.Metadata
+	if md.Total != 33 || !md.Truncated || md.Items != 10 || len(doc.Items) != 10 {
+		t.Fatalf("total %d truncated %v items %d (%d in the list), want 10 of 33", md.Total, md.Truncated, md.Items, len(doc.Items))
+	}
+	if !reflect.DeepEqual(md.Counts, map[string]int{"vrp_missing": 30}) || !reflect.DeepEqual(md.Settling, map[string]int{"vrp_extra": 3}) {
+		t.Errorf("counts %v settling %v, want all 30 vrp_missing and 3 vrp_extra counted", md.Counts, md.Settling)
+	}
+	// In turn: missing, extra, missing, extra, missing, extra, then the
+	// rest of the missing ones: 7 and 3, each kind in its order.
+	var kinds []string
+	for _, it := range doc.Items {
+		kinds = append(kinds, it["kind"].(string))
+	}
+	want := []string{"vrp_missing", "vrp_missing", "vrp_missing", "vrp_missing", "vrp_missing", "vrp_missing", "vrp_missing",
+		"vrp_extra", "vrp_extra", "vrp_extra"}
+	if !slices.Equal(kinds, want) {
+		t.Errorf("kinds %v, want %v", kinds, want)
+	}
+}
+
+// A list that finds the queue full is dropped, with a warning, and has no
+// file name for the record.
+func TestDivergenceFileQueueFull(t *testing.T) {
+	out := &lockedBuffer{}
+	// no writer: the queue of one fills at the first list
+	d := &divergenceFiles{dir: t.TempDir(), log: slog.New(slog.NewTextHandler(out, nil)),
+		queue: make(chan divergenceJob, 1), done: make(chan struct{})}
+	l := &telemetry.DivergenceList{Cache: "a:3323", Reason: telemetry.ListOnSignal, Generated: time.Now()}
+	if name := d.accept(l); name == "" {
+		t.Fatal("the first list was not queued")
+	}
+	if name := d.accept(l); name != "" {
+		t.Errorf("a list queued as %q with the queue full", name)
+	}
+	if !strings.Contains(out.String(), "this one is dropped") {
+		t.Errorf("no warning for the dropped list; log:\n%s", out.String())
+	}
+	if !d.signalBusy() {
+		t.Error("a signal's list is queued, and signalBusy says no")
+	}
+}
+
+// A file that cannot be put in its place leaves no temporary file behind.
+func TestDivergenceFileTempRemoved(t *testing.T) {
+	dir := t.TempDir()
+	out := &lockedBuffer{}
+	files, err := newDivergenceFiles(dir, slog.New(slog.NewTextHandler(out, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &telemetry.DivergenceList{Cache: "a:3323", Reason: telemetry.ListOnSignal, Generated: time.Now(),
+		Counts: map[string]int{}, Settling: map[string]int{}}
+	// a directory with something in it where the file goes: the rename fails
+	target := filepath.Join(dir, divergenceFileName(l))
+	if err := os.MkdirAll(filepath.Join(target, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if files.accept(l) == "" {
+		t.Fatal("the list was not queued")
+	}
+	files.close()
+	if !strings.Contains(out.String(), "could not write the list") {
+		t.Errorf("no warning; log:\n%s", out.String())
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") {
+			t.Errorf("temporary file %s left behind", e.Name())
+		}
+	}
+	if files.signalBusy() {
+		t.Error("signalBusy after the signal's list was handled")
+	}
+}
+
+// --divergence-max-items 0: no cap, the file of an episode lists every
+// difference and is not truncated.
+func TestDivergenceFileUncapped(t *testing.T) {
+	s := newCaches(t, 2, 2, 2)
+	a, b, c := s[0], s[1], s[2]
+	setAll(s, baseVRPs, nil)
+	r, stop := runCompareFilesCapped(t, s, telemetry.NewDetector(telemetry.DefaultAnomalyConfig()), 0)
+
+	many := rtrtest.GenVRPs(5000, 30, 65002)
+	r.advance(t, a, rtrtest.Delta{AnnounceVRPs: many})
+	r.advance(t, b, rtrtest.Delta{AnnounceVRPs: many})
+	outlast()
+	r.advance(t, c, rtrtest.Delta{AnnounceVRPs: rtrtest.GenVRPs(9000, 1, 65003)})
+	divs := r.waitRecords(t, "divergence", 1)
+	files := stop()
+
+	doc, ok := files[divs[0]["items_file"].(string)]
+	if !ok {
+		t.Fatalf("no file %v among %v", divs[0]["items_file"], files)
+	}
+	if md := doc.Metadata; md.Total != 31 || md.Truncated || md.Items != 31 || len(doc.Items) != 31 {
+		t.Errorf("total %d truncated %v items %d (%d in the list), want all 31 and not truncated", md.Total, md.Truncated, md.Items, len(doc.Items))
 	}
 }

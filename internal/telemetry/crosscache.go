@@ -145,9 +145,10 @@ type CrossCacheMember struct {
 	version   uint8 // the session's RTR version
 	// fingerprint is the cache's data_fingerprint as of its last sync
 	// callback; pendingList, if not empty, the reason of a list to make at
-	// the next (ListAtSync).
-	fingerprint string
-	pendingList string
+	// the next if it holds the data of pendingFingerprint (ListAtSync).
+	fingerprint        string
+	pendingList        string
+	pendingFingerprint string
 
 	intervals []time.Duration // recent interval_since, oldest first
 
@@ -253,8 +254,10 @@ type CrossCache struct {
 	gauge  func(cache, kind string, n int)
 	// compared, if set, is told when a cache joins or leaves the comparison.
 	compared func(cache string, compared bool)
-	// list, if set, is handed every list of differences (OnList).
-	list func(*DivergenceList) string
+	// list, if set, is handed every list of differences (OnList), of at
+	// most listMax items (0: no cap).
+	list    func(*DivergenceList) string
+	listMax int
 
 	members []*CrossCacheMember
 	byName  map[string]*CrossCacheMember
@@ -369,14 +372,7 @@ func (m *CrossCacheMember) Synced(version uint8, fingerprint string) {
 		c.compared(m.name, true)
 	}
 	c.compare()
-	if reason := m.pendingList; reason != "" {
-		m.pendingList = ""
-		if c.list != nil {
-			if l := c.listLocked(m, reason, nil); l != nil {
-				c.list(l)
-			}
-		}
-	}
+	c.listPendingLocked(m)
 }
 
 // Disconnected takes the member out of the comparison until its next
@@ -389,6 +385,12 @@ func (m *CrossCacheMember) Disconnected() {
 		c.compared(m.name, false)
 	}
 	m.inSession = false
+	if m.pendingList != "" {
+		// the next session's data is not the data the list was asked of
+		c.log.Warn("the list of an RTR cache's differences was not made: the cache disconnected before its sync was taken in",
+			"cache", m.name, "reason", m.pendingList, "data_fingerprint", m.pendingFingerprint)
+		m.pendingList, m.pendingFingerprint = "", ""
+	}
 }
 
 // OnCompared sets fn to be told each time a cache joins the comparison (its
@@ -788,8 +790,8 @@ type divergenceRecord struct {
 	Counts        map[string]int     `json:"counts"`
 	Samples       []DivergenceSample `json:"samples"`
 	SplitWith     []string           `json:"split_with,omitempty"`
-	// ItemsFile names the file that lists every difference, where one was
-	// written (OnList).
+	// ItemsFile names the file that lists the differences, up to the cap
+	// of OnList, where one was written.
 	ItemsFile string `json:"items_file,omitempty"`
 }
 
@@ -833,7 +835,8 @@ func (c *CrossCache) emitDivergence(m *CrossCacheMember, all uint64, settle time
 		rec.SplitWith = c.names(splitWith)
 	}
 	if c.list != nil {
-		// Every item, where the record has room for a sample of them.
+		// The items, up to the cap, where the record has room for a sample
+		// of them.
 		if l := c.listLocked(m, ListOnDivergence, items); l != nil {
 			rec.ItemsFile = c.list(l)
 		}
@@ -983,7 +986,14 @@ func (c *CrossCache) emitUpstream(m *CrossCacheMember, group []*ccChange, ov flo
 // and within it: taken from each group in turn, so a large group does not
 // crowd out a small one, and in the same order.
 func pickSamples[T any](items []T, group func(T) int) []T {
-	if len(items) <= maxSamples {
+	return pickTurns(items, group, maxSamples)
+}
+
+// pickTurns returns at most n of items, which are sorted by group and
+// within it: the first of each group, taken from the groups in turn, in the
+// same order.
+func pickTurns[T any](items []T, group func(T) int, n int) []T {
+	if len(items) <= n {
 		return items
 	}
 	var groups [][]T
@@ -993,20 +1003,61 @@ func pickSamples[T any](items []T, group func(T) int) []T {
 		}
 		groups[len(groups)-1] = append(groups[len(groups)-1], it)
 	}
-	taken := make([]int, len(groups))
-	for n := 0; n < maxSamples; {
-		for g := range groups {
-			if n < maxSamples && taken[g] < len(groups[g]) {
-				taken[g]++
-				n++
-			}
-		}
+	sizes := make([]int, len(groups))
+	for g := range groups {
+		sizes[g] = len(groups[g])
 	}
-	out := make([]T, 0, maxSamples)
+	taken := turns(sizes, n)
+	out := make([]T, 0, n)
 	for g := range groups {
 		out = append(out, groups[g][:taken[g]]...)
 	}
 	return out
+}
+
+// turns shares n among groups of the given sizes, one to each group in
+// turn until n are given or every group is used up: how many each gives.
+func turns(sizes []int, n int) []int {
+	taken := make([]int, len(sizes))
+	left := 0
+	for _, s := range sizes {
+		left += s
+	}
+	n = min(n, left)
+	// whole rounds at once: every group still open gives as many as the
+	// smallest of them has left, or the share of n that remains
+	for n > 0 {
+		open, least := 0, 0
+		for g, s := range sizes {
+			if r := s - taken[g]; r > 0 {
+				open++
+				if least == 0 || r < least {
+					least = r
+				}
+			}
+		}
+		if n < open*least {
+			// a last part of a round: the rest, one each in order
+			per, extra := n/open, n%open
+			for g, s := range sizes {
+				if s-taken[g] > 0 {
+					taken[g] += per
+					if extra > 0 {
+						taken[g]++
+						extra--
+					}
+				}
+			}
+			return taken
+		}
+		for g, s := range sizes {
+			if s-taken[g] > 0 {
+				taken[g] += least
+			}
+		}
+		n -= open * least
+	}
+	return taken
 }
 
 // Tracked returns, per compared cache, how many differences (persistent or

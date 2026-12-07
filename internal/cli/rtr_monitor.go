@@ -281,6 +281,7 @@ func newRTRMonitorCmd() *cobra.Command {
 		caches          []string
 		compareSettle   time.Duration
 		divergenceDir   string
+		divergenceMax   int
 		logFile         string
 		transport       string
 		prometheus      string
@@ -306,10 +307,13 @@ a cache that persistently disagrees with the others (divergence) and a large
 change that reached every cache at once (upstream_change).
 
 A divergence record names at most 20 of the items a cache disagrees on. With
---divergence-dir the monitor also writes all of them to a file in that
-directory, one file a cache: when a divergence episode opens (the record
+--divergence-dir the monitor also writes them to a file in that directory,
+one file a cache: when a divergence episode opens (the record
 names the file as items_file), when a cache returns to earlier data
-(data_regressed) and, for every compared cache, each time it gets SIGUSR1.`,
+(data_regressed) and, for every compared cache, each time it gets SIGUSR1.
+A file lists at most --divergence-max-items of them, taken from each kind in
+turn; its counts are of all of them. raven rtr dump writes a cache's whole
+data set.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			log := initLogger()
 
@@ -324,6 +328,9 @@ names the file as items_file), when a cache returns to earlier data
 			}
 			if compareSettle < 0 {
 				return fmt.Errorf("invalid --compare-settle %s: must not be negative", compareSettle)
+			}
+			if divergenceMax < 0 {
+				return fmt.Errorf("invalid --divergence-max-items %d: must not be negative", divergenceMax)
 			}
 
 			// Open the NDJSON sink for append, creating it if absent.
@@ -361,7 +368,7 @@ names the file as items_file), when a cache returns to earlier data
 			}
 			configureDataTracker(detector.Data(), staleThreshold, set.cmp)
 
-			// The full lists of differences, beside the NDJSON stream.
+			// The lists of differences, beside the NDJSON stream.
 			var divFiles *divergenceFiles
 			switch {
 			case divergenceDir == "":
@@ -372,7 +379,7 @@ names the file as items_file), when a cache returns to earlier data
 					f.Close()
 					return err
 				}
-				set.cmp.OnList(divFiles.accept)
+				set.cmp.OnList(divFiles.accept, divergenceMax)
 			}
 			seedFromLog(detector, logFile, caches, log)
 
@@ -417,7 +424,7 @@ names the file as items_file), when a cache returns to earlier data
 			listsDone := make(chan struct{})
 			go func() {
 				defer close(listsDone)
-				listOnSignal(ctx, listSignal, set.cmp, divFiles != nil, log)
+				listOnSignal(ctx, listSignal, set.cmp, divFiles, log)
 			}()
 
 			// Data age between syncs. Stopped, like the clients, before the
@@ -480,7 +487,9 @@ names the file as items_file), when a cache returns to earlier data
 	cmd.Flags().DurationVar(&compareSettle, "compare-settle", 0,
 		"with several caches: how long a difference between them must last to be reported (0: twice the slowest cache's median refresh interval, at least 10m; 30m until intervals are known)")
 	cmd.Flags().StringVar(&divergenceDir, "divergence-dir", "",
-		"with several caches: directory to write the full list of a cache's differences to, when a divergence episode opens, on data_regressed and on SIGUSR1 (empty: no files)")
+		"with several caches: directory to write the list of a cache's differences to (at most --divergence-max-items), when a divergence episode opens, on data_regressed and on SIGUSR1 (empty: no files)")
+	cmd.Flags().IntVar(&divergenceMax, "divergence-max-items", defaultDivergenceMaxItems,
+		"with --divergence-dir: the most differences a file lists, taken from each kind in turn; its counts are of all of them (0: no cap)")
 	cmd.Flags().StringVar(&logFile, "log-file", "rtr-telemetry.ndjson", "path to NDJSON telemetry output file")
 	cmd.Flags().StringVar(&transport, "transport", "tcp", "RTR transport: tcp or tls")
 	cmd.Flags().StringVar(&prometheus, "prometheus", "", "Prometheus listen address (e.g. :9595); empty disables metrics")

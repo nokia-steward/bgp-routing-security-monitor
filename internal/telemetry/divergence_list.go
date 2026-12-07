@@ -12,7 +12,7 @@ import (
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/rtr/dump"
 )
 
-// The full list of a cache's differences.
+// The list of a cache's differences.
 //
 // A divergence record names at most maxSamples of the items a cache
 // disagrees on, and is written once per episode. A DivergenceList holds all
@@ -46,11 +46,15 @@ type ccItem struct {
 	settled             bool
 }
 
-// differencesLocked returns every difference attributed to m, sorted by
-// kind and then by item. settled says which have kept their shape for
-// longer than settle: the ones a divergence record counts.
-func (c *CrossCache) differencesLocked(m *CrossCacheMember, all uint64, settle time.Duration, now time.Time) []ccItem {
-	var items []ccItem
+// eachDifferenceLocked hands fn every difference attributed to m, in no
+// order. settled says which have kept their shape for longer than settle:
+// the ones a divergence record counts. Without full an ASPA item has no
+// providers or majority: enough to count it. The item is fn's only for the
+// call: fn copies what it keeps.
+func (c *CrossCache) eachDifferenceLocked(m *CrossCacheMember, all uint64, settle time.Duration, now time.Time, full bool, fn func(*ccItem)) {
+	// one item, filled in for each difference: fn copies what it keeps,
+	// and a million differences are not a million allocations
+	var it ccItem
 	for k, d := range c.vrpDiffs {
 		mask, kind := d.attribution()
 		if mask&m.bit == 0 {
@@ -60,10 +64,11 @@ func (c *CrossCache) differencesLocked(m *CrossCacheMember, all uint64, settle t
 		if d.holders&m.bit == 0 {
 			same = all &^ d.holders
 		}
-		items = append(items, ccItem{
+		it = ccItem{
 			order: kindOrder(kind), vrp: k, members: all, against: all &^ same,
 			first: d.first, settled: now.Sub(d.first) > settle,
-		})
+		}
+		fn(&it)
 	}
 	for cust, d := range c.aspaDiffs {
 		for _, a := range d.attribution() {
@@ -76,26 +81,125 @@ func (c *CrossCache) differencesLocked(m *CrossCacheMember, all uint64, settle t
 					same = g.mask
 				}
 			}
-			it := ccItem{
+			it = ccItem{
 				order: kindOrder(a.kind), isASPA: true, cust: cust, members: d.members, against: d.members &^ same,
-				first: d.first, settled: now.Sub(d.first) > settle, providers: slices.Clone(m.aspas[cust]),
+				first: d.first, settled: now.Sub(d.first) > settle,
 			}
-			if maj := d.majority(); maj >= 0 && len(d.groups[maj].providers) > 0 {
-				it.majority = slices.Clone(d.groups[maj].providers)
+			if full {
+				it.providers = slices.Clone(m.aspas[cust])
+				if maj := d.majority(); maj >= 0 && len(d.groups[maj].providers) > 0 {
+					it.majority = slices.Clone(d.groups[maj].providers)
+				}
 			}
-			items = append(items, it)
+			fn(&it)
 		}
 	}
-	slices.SortFunc(items, func(a, b ccItem) int {
-		if a.order != b.order {
-			return cmp.Compare(a.order, b.order)
-		}
-		if a.isASPA {
-			return cmp.Compare(a.cust, b.cust)
-		}
-		return compareVRPKeys(a.vrp, b.vrp)
-	})
+}
+
+// compareItems orders items by kind and then by item.
+func compareItems(a, b *ccItem) int {
+	if a.order != b.order {
+		return cmp.Compare(a.order, b.order)
+	}
+	if a.isASPA {
+		return cmp.Compare(a.cust, b.cust)
+	}
+	return compareVRPKeys(a.vrp, b.vrp)
+}
+
+// differencesLocked returns every difference attributed to m, sorted by
+// kind and then by item.
+func (c *CrossCache) differencesLocked(m *CrossCacheMember, all uint64, settle time.Duration, now time.Time) []ccItem {
+	var items []ccItem
+	c.eachDifferenceLocked(m, all, settle, now, true, func(it *ccItem) { items = append(items, *it) })
+	slices.SortFunc(items, func(a, b ccItem) int { return compareItems(&a, &b) })
 	return items
+}
+
+// cappedDifferencesLocked counts every difference attributed to m, by kind
+// and settled or not, and returns at most max of them (all with max 0),
+// sorted as differencesLocked sorts them, and how many there are in all.
+// Past max, the items are taken from each kind in turn, as pickSamples
+// takes a record's samples, so that a flood of one kind does not crowd out
+// the others; within a kind they are the first in order. It takes one pass
+// over the differences, holding at most max items of each kind (a heap of
+// the first so far), so a cache with a million differences costs the
+// comparison's lock one pass over them, not a million items to sort.
+func (c *CrossCache) cappedDifferencesLocked(m *CrossCacheMember, all uint64, settle time.Duration, now time.Time, max int) (items []ccItem, counts, settling map[string]int, total int) {
+	nKinds := len(DivergenceKinds)
+	perKind, settled := make([]int, nKinds), make([]int, nKinds)
+	kept := make([][]ccItem, nKinds)
+	c.eachDifferenceLocked(m, all, settle, now, true, func(it *ccItem) {
+		k := it.order
+		perKind[k]++
+		if it.settled {
+			settled[k]++
+		}
+		switch h := kept[k]; {
+		case max <= 0:
+			items = append(items, *it)
+		case len(h) < max:
+			kept[k] = append(h, *it)
+			siftUp(kept[k], len(h))
+		case compareItems(it, &h[0]) < 0:
+			h[0] = *it
+			siftDown(h, 0)
+		}
+	})
+	counts, settling = map[string]int{}, map[string]int{}
+	for k, n := range perKind {
+		total += n
+		if settled[k] > 0 {
+			counts[DivergenceKinds[k]] = settled[k]
+		}
+		if n > settled[k] {
+			settling[DivergenceKinds[k]] = n - settled[k]
+		}
+	}
+	if max > 0 {
+		items = make([]ccItem, 0, min(total, max))
+	}
+	quota := turns(perKind, max)
+	for k, h := range kept {
+		for len(h) > quota[k] { // the largest out
+			h[0] = h[len(h)-1]
+			h = h[:len(h)-1]
+			siftDown(h, 0)
+		}
+		items = append(items, h...)
+	}
+	slices.SortFunc(items, func(a, b ccItem) int { return compareItems(&a, &b) })
+	return items, counts, settling, total
+}
+
+// siftUp and siftDown keep h a heap with its largest item (compareItems)
+// at the top.
+func siftUp(h []ccItem, i int) {
+	for i > 0 {
+		p := (i - 1) / 2
+		if compareItems(&h[i], &h[p]) <= 0 {
+			return
+		}
+		h[i], h[p] = h[p], h[i]
+		i = p
+	}
+}
+
+func siftDown(h []ccItem, i int) {
+	for {
+		l, big := 2*i+1, i
+		if l < len(h) && compareItems(&h[l], &h[big]) > 0 {
+			big = l
+		}
+		if r := l + 1; r < len(h) && compareItems(&h[r], &h[big]) > 0 {
+			big = r
+		}
+		if big == i {
+			return
+		}
+		h[i], h[big] = h[big], h[i]
+		i = big
+	}
 }
 
 // sample is the item as a divergence record's sample. names gives the
@@ -126,7 +230,8 @@ type DivergenceItem struct {
 	Settled bool `json:"settled"`
 }
 
-// DivergenceList is every difference attributed to one cache at one moment.
+// DivergenceList is the differences attributed to one cache at one moment,
+// at most the cap of OnList of them, and how many there are in all.
 type DivergenceList struct {
 	Generated time.Time
 	Cache     string
@@ -140,16 +245,25 @@ type DivergenceList struct {
 	Compared  []string
 	Settle    time.Duration
 	// Counts are the settled differences by kind, as a divergence record's
-	// counts; Settling are those still inside the settle window.
+	// counts; Settling are those still inside the settle window. Both count
+	// every difference, those past the cap of OnList included.
 	Counts, Settling map[string]int
+	// Total is the number of differences; the list holds Len of them, fewer
+	// when Truncated (the cap of OnList).
+	Total     int
+	Truncated bool
+	// Fingerprint is the cache's data_fingerprint as of the sync the
+	// comparison last took in from it: the data the list is of.
+	Fingerprint string
 
 	names []string // every cache of the comparison, by bit
 	items []ccItem
 }
 
 // listLocked makes the list of m's differences as of now, or returns nil
-// when m is not compared with any other cache. items, if not nil, are m's
-// differences already worked out for the same now and settle.
+// when m is not compared with any other cache. items, if not nil, are all
+// of m's differences, sorted, already worked out for the same now and
+// settle. At most c.listMax items are kept (0: all of them).
 func (c *CrossCache) listLocked(m *CrossCacheMember, reason string, items []ccItem) *DivergenceList {
 	members, all, v2 := c.comparedLocked()
 	if !m.inSession || len(members) < 2 {
@@ -157,27 +271,34 @@ func (c *CrossCache) listLocked(m *CrossCacheMember, reason string, items []ccIt
 	}
 	now := c.now()
 	settle := c.settleLocked(members)
-	if items == nil {
-		c.diffLocked(members, all, v2, now)
-		items = c.differencesLocked(m, all, settle, now)
-	}
 	l := &DivergenceList{
 		Generated: now.UTC(), Cache: m.name, Reason: reason, Compared: c.names(all), Settle: settle,
-		Counts: map[string]int{}, Settling: map[string]int{}, items: items,
+		Fingerprint: m.fingerprint,
 	}
+	if items == nil {
+		c.diffLocked(members, all, v2, now)
+		l.items, l.Counts, l.Settling, l.Total = c.cappedDifferencesLocked(m, all, settle, now, c.listMax)
+	} else {
+		l.Counts, l.Settling, l.Total = map[string]int{}, map[string]int{}, len(items)
+		for i := range items {
+			kind := DivergenceKinds[items[i].order]
+			if items[i].settled {
+				l.Counts[kind]++
+			} else {
+				l.Settling[kind]++
+			}
+		}
+		l.items = items
+		if c.listMax > 0 {
+			l.items = pickTurns(items, func(it ccItem) int { return it.order }, c.listMax)
+		}
+	}
+	l.Truncated = len(l.items) < l.Total
 	if m.episode != nil {
 		l.Episode, l.StartedAt = m.episode.n, m.episode.started.UTC()
 	}
 	for _, o := range c.members {
 		l.names = append(l.names, o.name)
-	}
-	for i := range items {
-		kind := DivergenceKinds[items[i].order]
-		if items[i].settled {
-			l.Counts[kind]++
-		} else {
-			l.Settling[kind]++
-		}
 	}
 	return l
 }
@@ -230,17 +351,25 @@ type listMetadata struct {
 	SettleNS  time.Duration  `json:"settle_ns"`
 	Counts    map[string]int `json:"counts"`
 	Settling  map[string]int `json:"settling"`
-	Items     int            `json:"items"`
+	// DataFingerprint is the cache's data_fingerprint as of the sync the
+	// list is of.
+	DataFingerprint string `json:"data_fingerprint,omitempty"`
+	Total           int    `json:"total"`
+	Truncated       bool   `json:"truncated"`
+	Items           int    `json:"items"`
 }
 
 // Write writes the list as one JSON document: a "metadata" object, then
 // "items", one item a line, each a divergence record's sample with
 // first_seen and settled. The metadata's "items" is their number, so that a
-// reader can tell a whole file from a cut one.
+// reader can tell a whole file from a cut one; "total" is the number of
+// differences, and "truncated" says that the list holds fewer (the cap of
+// OnList).
 func (l *DivergenceList) Write(w io.Writer) error {
 	md := listMetadata{
 		Generated: l.Generated, Reason: l.Reason, Cache: l.Cache, Episode: l.Episode, Compared: l.Compared,
-		SettleNS: l.Settle, Counts: l.Counts, Settling: l.Settling, Items: len(l.items),
+		SettleNS: l.Settle, Counts: l.Counts, Settling: l.Settling, DataFingerprint: l.Fingerprint,
+		Total: l.Total, Truncated: l.Truncated, Items: len(l.items),
 	}
 	if l.Episode != 0 {
 		md.StartedAt = &l.StartedAt
@@ -272,12 +401,14 @@ func (l *DivergenceList) Write(w io.Writer) error {
 // goes to, which the divergence record carries as items_file, or "" when
 // it goes nowhere. It runs with the comparison locked, on an RTR client's
 // goroutine or the caller's of ListAtSync and ListAll: it must not block,
-// and so not write the file itself. Without fn no list is made. Call
-// before any client starts.
-func (c *CrossCache) OnList(fn func(*DivergenceList) string) {
+// and so not write the file itself. Without fn no list is made. A list
+// holds at most maxItems differences (0: all), taken from each kind in
+// turn; its counts and Total still count them all. Call before any client
+// starts.
+func (c *CrossCache) OnList(fn func(*DivergenceList) string, maxItems int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.list = fn
+	c.list, c.listMax = fn, max(0, maxItems)
 }
 
 // ListAll makes the list of every compared cache's differences as of now,
@@ -301,10 +432,14 @@ func (c *CrossCache) ListAll(reason string) int {
 
 // ListAtSync makes the list of cache's differences as of the sync whose
 // record carries fingerprint (its data_fingerprint): now when the cache's
-// side of the comparison already holds that data, else when its sync
-// callback runs. A sync's record is written before the client's update and
-// sync callbacks run, so whoever reads the record may be ahead of the
-// comparison.
+// side of the comparison already holds that data, else at its next sync
+// callback if that sync holds it. A sync's record is written before the
+// client's update and sync callbacks run, so whoever reads the record may
+// be ahead of the comparison. A list that waits is made only of the data it
+// was asked for: when the next sync holds other data (a reader further
+// behind than one sync), or when the cache disconnects first, it is not
+// made, and that is logged. With no fingerprint there is nothing to match,
+// and no list.
 func (c *CrossCache) ListAtSync(cache, reason, fingerprint string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -312,11 +447,40 @@ func (c *CrossCache) ListAtSync(cache, reason, fingerprint string) {
 	if m == nil || c.list == nil {
 		return
 	}
-	if fingerprint == "" || m.fingerprint != fingerprint {
-		m.pendingList = reason
+	if fingerprint == "" {
+		c.log.Warn("the list of an RTR cache's differences was not made: the sync has no data_fingerprint to match",
+			"cache", cache, "reason", reason)
+		return
+	}
+	if !m.inSession || m.fingerprint != fingerprint {
+		if m.pendingList != "" {
+			c.log.Warn("the list of an RTR cache's differences waiting for a sync was replaced by a later one",
+				"cache", cache, "reason", m.pendingList, "data_fingerprint", m.pendingFingerprint)
+		}
+		m.pendingList, m.pendingFingerprint = reason, fingerprint
 		return
 	}
 	if l := c.listLocked(m, reason, nil); l != nil {
 		c.list(l)
+	}
+}
+
+// listPendingLocked makes the list m waits for, if any (ListAtSync), when
+// m's data is the data it was asked for, and forgets it either way.
+func (c *CrossCache) listPendingLocked(m *CrossCacheMember) {
+	reason, want := m.pendingList, m.pendingFingerprint
+	if reason == "" {
+		return
+	}
+	m.pendingList, m.pendingFingerprint = "", ""
+	if m.fingerprint != want {
+		c.log.Warn("the list of an RTR cache's differences was not made: the cache's next sync holds other data",
+			"cache", m.name, "reason", reason, "data_fingerprint", want, "synced_fingerprint", m.fingerprint)
+		return
+	}
+	if c.list != nil {
+		if l := c.listLocked(m, reason, nil); l != nil {
+			c.list(l)
+		}
 	}
 }

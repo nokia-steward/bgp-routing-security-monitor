@@ -207,7 +207,7 @@ func TestMonitorSIGUSR1WritesTheDifferences(t *testing.T) {
 		if err := syscall.Kill(os.Getpid(), syscall.SIGUSR1); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(1100 * time.Millisecond) // a file name is to the second
+		time.Sleep(100 * time.Millisecond)
 		names, _ = filepath.Glob(filepath.Join(lists, "*-signal.json"))
 	}
 	select {
@@ -243,19 +243,25 @@ func TestMonitorSIGUSR1WritesTheDifferences(t *testing.T) {
 }
 
 // SIGUSR1 with nothing to list is answered with a log line that says why:
-// one cache, or no --divergence-dir.
+// one cache, or no --divergence-dir; so is one that arrives while the lists
+// of an earlier one are still waiting to be written.
 func TestListOnSignalWithNothingToList(t *testing.T) {
 	// A SIGUSR1 that found no handler would end the test binary.
 	guard := make(chan os.Signal, 1)
 	signal.Notify(guard, syscall.SIGUSR1)
 	t.Cleanup(func() { signal.Stop(guard) })
 
+	// lists of an earlier signal still queued: no writer takes them
+	busy := &divergenceFiles{dir: t.TempDir(), log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		queue: make(chan divergenceJob, 1), done: make(chan struct{}), signalled: 1}
 	for name, tc := range map[string]struct {
-		cmp  *telemetry.CrossCache
-		want string
+		cmp   *telemetry.CrossCache
+		files *divergenceFiles
+		want  string
 	}{
-		"one cache":         {nil, "one cache is monitored"},
-		"no divergence dir": {telemetry.NewCrossCache(nil, 0, nil, nil), "no --divergence-dir"},
+		"one cache":         {nil, nil, "nothing to list: one cache is monitored"},
+		"no divergence dir": {telemetry.NewCrossCache(nil, 0, nil, nil), nil, "nothing to list: no --divergence-dir"},
+		"earlier signal":    {telemetry.NewCrossCache(nil, 0, nil, nil), busy, "this signal is ignored"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out := &lockedBuffer{}
@@ -265,7 +271,7 @@ func TestListOnSignalWithNothingToList(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				listOnSignal(ctx, sigs, tc.cmp, false, slog.New(slog.NewTextHandler(out, nil)))
+				listOnSignal(ctx, sigs, tc.cmp, tc.files, slog.New(slog.NewTextHandler(out, nil)))
 			}()
 			if err := syscall.Kill(os.Getpid(), syscall.SIGUSR1); err != nil {
 				t.Fatal(err)
@@ -277,8 +283,8 @@ func TestListOnSignalWithNothingToList(t *testing.T) {
 				}
 				time.Sleep(5 * time.Millisecond)
 			}
-			if !strings.Contains(out.String(), "nothing to list") || !strings.Contains(out.String(), "level=WARN") {
-				t.Errorf("log %q, want a warning that there is nothing to list", out.String())
+			if !strings.Contains(out.String(), "level=WARN") {
+				t.Errorf("log %q, want a warning", out.String())
 			}
 			cancel()
 			<-done

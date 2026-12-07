@@ -962,7 +962,7 @@
         },
         "items_file": {
           "type": "string",
-          "description": "With --divergence-dir: the name of the file in that directory that lists every difference attributed to the cache, settled or still settling, where samples has at most 20. A file name, not a path."
+          "description": "With --divergence-dir: the name of the file in that directory that lists the differences attributed to the cache, settled or still settling, at most --divergence-max-items of them, where samples has at most 20. A file name, not a path."
         }
       },
       "required": [
