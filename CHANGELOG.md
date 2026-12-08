@@ -93,9 +93,29 @@ the entries below.
   increases, with promtool tests and an entry in `deploy/README.md`: a
   dropped event can be a must-fire alert that never went out.
 - `deploy/` holds the files for running RAVEN under systemd with alerting: `raven.service` with `GOMEMLIMIT` and `GODEBUG=disablethp=1` drop-ins, loopback-only `prometheus.service` and `alertmanager.service`, an example `prometheus.yml` and `alertmanager.yml`, and Prometheus alert rules (`raven-alerts.yml`) for RAVEN down, RTR sessions down, stalled, stale and expired, BMP sessions down or up with nothing ingested, memory near or growing towards `GOMEMLIMIT`, and dropped watch events. The rules have promtool unit tests, run by `make alerts` (skipped without promtool) and by a CI job with promtool from two pinned, checksum-verified Prometheus releases (3.16.0 and 2.53.5 LTS). The `raven_*` selectors match any scrape job; RavenDown and the memory alerts select `job="raven"`, since `up`, `process_*` and `go_gc_*` come from every Go exporter. Releases attach `deploy/` as `raven-deploy-<tag>.tar.gz`. `deploy/README.md` says what to do first for each alert.
+- `raven rtr monitor --divergence-dir <dir>` writes the items a cache
+  disagrees with the other caches on to a JSON file in that directory, where
+  a `divergence` record names at most 20: when a divergence episode opens,
+  when a cache returns to earlier data (`data_regressed`), and for every
+  compared cache each time the monitor gets SIGUSR1. The items are in the
+  format of the record's samples, each with `first_seen` and `settled`, one
+  a line, after a metadata block; differences still inside the settle window
+  are listed too. A file lists at most `--divergence-max-items` items
+  (default 100,000, about 25 MB; 0 for no cap), taken from each kind in
+  turn; its metadata counts all of them (`total`, `truncated`) and carries
+  the cache's `data_fingerprint`. A `data_regressed` list is made only once
+  the comparison holds the data of that sync. The files are written by a
+  goroutine of their own, from a queue of 16, so a slow disk does not hold
+  an RTR session up, and a file that cannot be written is a warning. The
+  `divergence` record gains `items_file`, the file's name: additive to
+  NDJSON schema version 1.
 - `raven rtr dump` writes the VRPs and ASPAs that an RTR cache serves at its first complete sync as JSON, in the layout of Routinator's `json` output, sorted and without duplicates, so that two caches compare with a plain diff. The metadata has the cache, the session ID, the serial, the RTR version, the time and the `data_fingerprint` of the monitor's telemetry; below RTR version 2 the `aspas` list is left out and the metadata says that ASPAs were unavailable.
 
 ### Changed
+- SIGUSR1 no longer ends `raven rtr monitor` (Go's default). With several
+  caches and `--divergence-dir` it lists every compared cache's differences
+  (see Added); otherwise, or while the lists of an earlier SIGUSR1 are
+  still being written, it is answered with a log line.
 - Unknown config keys are a startup error. `raven serve` (and `raven check
   global`) used to ignore them, so a typo left a setting at its default or
   silently disabled an event rule. Now they stop with every unknown key at

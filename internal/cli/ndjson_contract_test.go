@@ -190,7 +190,8 @@ var contractScenarios = map[string]func(t *testing.T) string{
 	// Three caches compared: divergence with every kind a majority allows
 	// (vrp_missing, vrp_extra, aspa_missing, aspa_extra, aspa_mismatch) and
 	// aspa_split, divergence_resolved, and an upstream_change carrying every
-	// kind of change.
+	// kind of change. The lists of differences are taken (--divergence-dir),
+	// so the divergence records carry items_file.
 	"three caches compared": func(t *testing.T) string {
 		s := newCaches(t, 2, 2, 2)
 		a, b, c := s[0], s[1], s[2]
@@ -205,10 +206,16 @@ var contractScenarios = map[string]func(t *testing.T) string{
 		c.SetData(baseVRPs[2:], []rtrtest.ASPASet{
 			{Customer: 64500, Providers: []uint32{64501}}, {Customer: 64530, Providers: []uint32{3}},
 		})
-		r := runCompare(t, s, testSettle, warmDetector(addrs(s...)...))
+		r := runCompareWith(t, s, testSettle, warmDetector(addrs(s...)...), func(set *monitorSet) {
+			set.cmp.OnList(divergenceFileName, defaultDivergenceMaxItems)
+		})
 		outlast()
 		r.tick(t, a)
-		r.waitRecords(t, "divergence", 3)
+		for _, dv := range r.waitRecords(t, "divergence", 3) {
+			if name, _ := dv["items_file"].(string); !strings.HasSuffix(name, "-divergence.json") {
+				t.Errorf("divergence record without items_file: %v", dv)
+			}
+		}
 		// b's only difference is the three-way split on 64530: c takes
 		// b's provider set, and b agrees with the majority again.
 		r.advance(t, c, rtrtest.Delta{WithdrawASPAs: []uint32{64530}})
