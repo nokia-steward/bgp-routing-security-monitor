@@ -55,6 +55,7 @@ func runCompareFilesCapped(t *testing.T, srvs []*rtrtest.Server, detector *telem
 	}
 	t.Cleanup(files.close)
 	r := runCompareWith(t, srvs, testSettle, detector, func(set *monitorSet) { set.cmp.OnList(files.accept, maxItems) })
+	r.dir = dir
 	return r, func() map[string]divergenceDoc {
 		t.Helper()
 		r.stop()
@@ -94,6 +95,28 @@ func runCompareFilesCapped(t *testing.T, srvs []*rtrtest.Server, detector *telem
 			out[e.Name()] = doc
 		}
 		return out
+	}
+}
+
+// waitFile waits until a file of reason is in the --divergence-dir: its
+// list was taken, so stopping the run cannot lose it.
+func (r *compareRun) waitFile(t *testing.T, reason string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		entries, err := os.ReadDir(r.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if strings.HasSuffix(e.Name(), "-"+reason+".json") {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no -%s.json file in %s within 5s", reason, r.dir)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -257,9 +280,13 @@ func TestDivergenceFileOnDataRegressed(t *testing.T) {
 	r, stop := runCompareFiles(t, s, d)
 
 	time.Sleep(400 * time.Millisecond) // the first set is current for longer than the threshold
-	for _, srv := range s {
-		r.advance(t, srv, rtrtest.Delta{AnnounceVRPs: extraVRPs})
-	}
+	// advance returns once a sync is recorded, which comes before the
+	// comparison takes it in. B and C move first, and A falling short of
+	// both shows the comparison holds their new set before A moves.
+	r.advance(t, b, rtrtest.Delta{AnnounceVRPs: extraVRPs})
+	r.advance(t, c, rtrtest.Delta{AnnounceVRPs: extraVRPs})
+	r.waitTracked(t, a, telemetry.DivergenceVRPMissing, 5)
+	r.advance(t, a, rtrtest.Delta{AnnounceVRPs: extraVRPs})
 	r.advance(t, a, rtrtest.Delta{WithdrawVRPs: extraVRPs}) // A is back to the first set
 	regs := r.waitRecords(t, "data_regressed", 1)
 	if regs[0]["cache"] != a.Addr() {
@@ -273,6 +300,8 @@ func TestDivergenceFileOnDataRegressed(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+	// The data_regressed record is written before the list is asked for.
+	r.waitFile(t, "data_regressed")
 	files := stop()
 
 	names := named(files, "data_regressed")

@@ -30,6 +30,7 @@ type compareRun struct {
 	*monitorRun
 	srvs []*rtrtest.Server
 	set  *monitorSet
+	dir  string // --divergence-dir, when runCompareFiles set one
 }
 
 // runCompare starts rtr monitor against srvs, one --cache each, with
