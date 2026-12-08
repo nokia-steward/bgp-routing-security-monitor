@@ -809,19 +809,7 @@ type divergenceResolvedRecord struct {
 func kindOrder(kind string) int { return slices.Index(DivergenceKinds, kind) }
 
 func (c *CrossCache) emitDivergence(m *CrossCacheMember, all uint64, settle time.Duration, now time.Time, counts map[string]int) {
-	items := c.differencesLocked(m, all, settle, now)
-	var settled []ccItem
-	var splitWith uint64
-	for _, it := range items {
-		if !it.settled {
-			continue
-		}
-		if kind := DivergenceKinds[it.order]; kind == DivergenceVRPSplit || kind == DivergenceASPASplit {
-			splitWith |= it.against
-		}
-		settled = append(settled, it)
-	}
-	settled = pickSamples(settled, func(it ccItem) int { return it.order })
+	settled, splitWith, list := c.episodeLocked(m, all, settle, now)
 	samples := make([]DivergenceSample, 0, len(settled))
 	for i := range settled {
 		samples = append(samples, settled[i].sample(c.names))
@@ -834,12 +822,10 @@ func (c *CrossCache) emitDivergence(m *CrossCacheMember, all uint64, settle time
 	if splitWith != 0 {
 		rec.SplitWith = c.names(splitWith)
 	}
-	if c.list != nil {
+	if list != nil {
 		// The items, up to the cap, where the record has room for a sample
 		// of them.
-		if l := c.listLocked(m, ListOnDivergence, items); l != nil {
-			rec.ItemsFile = c.list(l)
-		}
+		rec.ItemsFile = c.list(c.newListLocked(m, ListOnDivergence, all, settle, now, list))
 	}
 	c.log.Warn("RTR cache diverges from the other caches", "cache", m.name, "episode", m.episode.n,
 		"counts", counts, "since", m.episode.started, "split_with", rec.SplitWith, "items_file", rec.ItemsFile)
