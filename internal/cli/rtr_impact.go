@@ -17,6 +17,7 @@ import (
 
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/api"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/impact"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/scope"
 )
 
 // impactListLimit is how many updates raven rtr impact lists when --limit
@@ -78,6 +79,9 @@ counters that had to evict: their counts may be overestimates.`,
 					params.Set(name, strconv.Itoa(v))
 				}
 			}
+			if v, _ := cmd.Flags().GetString("vrf"); v != "" {
+				params.Set("vrf", v)
+			}
 			if !cmd.Flags().Changed("limit") {
 				params.Set("limit", strconv.Itoa(impactListLimit))
 			}
@@ -114,6 +118,7 @@ counters that had to evict: their counts may be overestimates.`,
 	f.IntVar(&minRoutes, "min-routes", 0, "only updates that changed at least this many routes")
 	f.IntVar(&limit, "limit", impactListLimit, "at most this many updates, newest first; 0 for all; 1 shows it in detail")
 	f.StringVar(&format, "format", "table", "output format: table or json")
+	f.String("vrf", "", "list only these VRFs' peers in by_peer, comma-separated: "+vrfNamesText)
 	return cmd
 }
 
@@ -269,7 +274,7 @@ func renderImpactDetail(w io.Writer, r *impact.Record) {
 	tw.Flush()
 	fmt.Fprintln(w)
 	tw = tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "  ROUTER\tPEER\tPEER AS\tROUTES\tRIBS\tTRANSITIONS")
+	fmt.Fprintln(tw, "  ROUTER\tVRF\tPEER\tPEER AS\tROUTES\tRIBS\tTRANSITIONS")
 	for _, p := range im.ByPeer {
 		name := p.RouterName
 		if name == "" {
@@ -279,9 +284,21 @@ func renderImpactDetail(w io.Writer, r *impact.Record) {
 		for _, t := range p.Transitions {
 			ts = append(ts, fmt.Sprintf("%s: %d", transitionText(t), t.Routes))
 		}
-		fmt.Fprintf(tw, "  %s\t%s\tAS%d\t%d\t%s\t%s\n", name, p.Peer, p.PeerASN, p.RoutesChanged, ribsText(p.ByRIB), strings.Join(ts, "; "))
+		peer := p.Peer
+		if p.PeerType == "loc-rib" {
+			peer = "loc-rib"
+		}
+		fmt.Fprintf(tw, "  %s\t%s\t%s\tAS%d\t%d\t%s\t%s\n", name, scope.DisplayVRF(p.VRF, p.PeerDistinguisher), peer, p.PeerASN,
+			p.RoutesChanged, ribsText(p.ByRIB), strings.Join(ts, "; "))
 	}
 	tw.Flush()
+	if len(im.ByVRF) > 0 {
+		var vs []string
+		for _, v := range im.ByVRF {
+			vs = append(vs, fmt.Sprintf("%s %d", v.VRF, v.Routes))
+		}
+		fmt.Fprintf(w, "  by VRF: %s\n", strings.Join(vs, ", "))
+	}
 	fmt.Fprintln(w)
 	tw = tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintf(tw, "  TOP PREFIXES%s\tORIGIN\tROUTES\tTRANSITIONS\n", approx)

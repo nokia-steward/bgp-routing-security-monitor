@@ -4,12 +4,13 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/routetable"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/scope"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/vrf"
 )
 
 // routeFilter is the route query of /api/v1/routes and /api/v1/watch: every
@@ -21,17 +22,19 @@ type routeFilter struct {
 	// pmatch says how prefix matches: exactly, or also its less specifics
 	// (covering) or more specifics (longer).
 	pmatch  prefixMatch
-	origin  uint32     // origin ASN; 0 = any
-	peer    netip.Addr // BMP peer, unmapped; invalid = any
+	origin  uint32 // origin ASN; 0 = any
 	posture types.SecurityPosture
 	// afi is the address family a route's prefix must be of: 4, 6, or 0
 	// for either.
 	afi uint8
-	// routers, when byRouter, are the monitored routers a route must come
-	// from: the one router address given, or the routers whose sysName is
-	// the name given (none, if no router has it).
-	byRouter bool
-	routers  []netip.Addr
+	// scope is where a route must come from: router, VRF, RD and peer
+	// (parseScope). scoped is !scope.IsZero(); needName and needVRF say
+	// whether matching it needs the router's sysName and the VRF name,
+	// which env looks up.
+	scope             scope.Scope
+	scoped            bool
+	needName, needVRF bool
+	env               filterEnv
 	// ribs are the RIBs to list: the rib parameter's, or the default view
 	// (types.DefaultView: adj-rib-in-pre and loc-rib) when it is absent,
 	// for routes and watch alike.
@@ -77,22 +80,91 @@ func (m prefixMatch) matches(want, p netip.Prefix) bool {
 	return p == want
 }
 
-// parseRouter reads the router query parameter, as routes, watch, peers and
-// status take it: a router address, or a BMP sysName that named resolves to
-// the routers that have it (none, if no router has it). given is false when
-// the parameter is absent.
-func parseRouter(q url.Values, named func(string) []netip.Addr) (given bool, routers []netip.Addr) {
-	v := q.Get("router")
-	if v == "" {
-		return false, nil
+// filterEnv is what matching a scope needs besides the route: router
+// sysNames and VRF names.
+type filterEnv struct {
+	routerName func(netip.Addr) string // nil: no router has a known sysName
+	vrfs       *vrf.Resolver           // nil: no VRFs configured
+}
+
+// subject is the scope.Subject of a route's peer instance. RouterName and
+// VRF are looked up only when name and vrfName say the scope needs them.
+func (e filterEnv) subject(r *types.Route, name, vrfName bool) scope.Subject {
+	x := scope.Subject{Router: r.Router.Unmap(), RD: r.PeerDistinguisher, PeerType: r.PeerType,
+		Peer: r.PeerAddr.Unmap(), PeerASN: r.PeerASN}
+	if name && e.routerName != nil {
+		x.RouterName = e.routerName(x.Router)
 	}
-	if a, err := netip.ParseAddr(v); err == nil {
-		return true, []netip.Addr{a.Unmap()}
+	if vrfName {
+		x.VRF = e.vrfs.Of(r)
 	}
-	if named != nil {
-		routers = named(v)
+	return x
+}
+
+// peerSubject is the scope.Subject of a peer.
+func (e filterEnv) peerSubject(p types.PeerRef, peerType uint8, asn uint32) scope.Subject {
+	x := scope.Subject{Router: p.Router.Unmap(), RD: p.Distinguisher, PeerType: peerType, Peer: p.Addr.Unmap(),
+		PeerASN: asn, VRF: e.vrfs.OfPeer(p)}
+	if e.routerName != nil {
+		x.RouterName = e.routerName(x.Router)
 	}
-	return true, routers
+	return x
+}
+
+// parseScope reads the scope query parameters that routes, watch, explain,
+// peers, status and audit share:
+//
+//   - router: a router address or CIDR, or a BMP sysName or sysName glob
+//     (* and ?), which matches a router once its Initiation has been seen;
+//   - peer: a BGP peer address or CIDR;
+//   - vrf: VRF names, comma-separated or repeated: configured ones, global
+//     (distinguisher 0) or unnamed (every RD no configured VRF names);
+//   - rd: raw route distinguishers or RD patterns, comma-separated or
+//     repeated.
+//
+// An unknown VRF name is an error naming the known ones, so that a typo
+// does not read as "no routes".
+func parseScope(q url.Values, vrfs *vrf.Resolver) (scope.Scope, error) {
+	var c scope.Config
+	if v := q.Get("router"); v != "" {
+		c.Routers = []string{v}
+	}
+	if v := q.Get("peer"); v != "" {
+		if _, err := scope.ParsePeer(v); err != nil {
+			return scope.Scope{}, fmt.Errorf("invalid peer address: %w", err)
+		}
+		c.Peers = []string{v}
+	}
+	c.VRFs = listParam(q, "vrf")
+	c.RDs = listParam(q, "rd")
+	sc, err := scope.Parse(c)
+	if err != nil {
+		return scope.Scope{}, err
+	}
+	return sc, checkVRFs(sc, vrfs)
+}
+
+// checkVRFs refuses a VRF name in sc that vrfs does not know, naming the
+// ones it does.
+func checkVRFs(sc scope.Scope, vrfs *vrf.Resolver) error {
+	if err := sc.CheckVRFs(vrfs.Known); err != nil {
+		return fmt.Errorf("%w: want one of %s", err, strings.Join(vrfs.Labels(), ", "))
+	}
+	return nil
+}
+
+// listParam reads a parameter's values, comma-separated or repeated, with
+// blanks dropped.
+func listParam(q url.Values, name string) []string {
+	var out []string
+	for _, v := range q[name] {
+		for _, n := range strings.Split(v, ",") {
+			if n = strings.TrimSpace(n); n != "" {
+				out = append(out, n)
+			}
+		}
+	}
+	return out
 }
 
 // parseRIBs reads the rib query parameter: RIB names (types.ParseRIBType,
@@ -128,12 +200,16 @@ func ParseAFI(v string) (uint8, error) {
 	return 0, fmt.Errorf("invalid afi %q: want ipv4 or ipv6", v)
 }
 
-// parseRouteFilter reads the prefix, match, origin-asn, peer, posture, afi,
-// router and rib query parameters. router is a router address or a BMP sysName; named
-// resolves a sysName to the routers that have it.
-func parseRouteFilter(q url.Values, named func(string) []netip.Addr) (routeFilter, error) {
-	var f routeFilter
-	f.byRouter, f.routers = parseRouter(q, named)
+// parseRouteFilter reads the prefix, match, origin-asn, posture, afi and rib
+// query parameters, and the scope ones (parseScope): router, peer, vrf and
+// rd. env names routers and VRFs.
+func parseRouteFilter(q url.Values, env filterEnv) (routeFilter, error) {
+	f := routeFilter{env: env}
+	sc, err := parseScope(q, env.vrfs)
+	if err != nil {
+		return f, err
+	}
+	f.setScope(sc)
 	if v := q.Get("prefix"); v != "" {
 		p, err := netip.ParsePrefix(v)
 		if err != nil {
@@ -160,13 +236,6 @@ func parseRouteFilter(q url.Values, named func(string) []netip.Addr) (routeFilte
 		}
 		f.origin = uint32(asn)
 	}
-	if v := q.Get("peer"); v != "" {
-		a, err := netip.ParseAddr(v)
-		if err != nil {
-			return f, fmt.Errorf("invalid peer address: %w", err)
-		}
-		f.peer = a.Unmap()
-	}
 	f.posture = types.SecurityPosture(q.Get("posture"))
 	afi, err := ParseAFI(q.Get("afi"))
 	if err != nil {
@@ -181,8 +250,14 @@ func parseRouteFilter(q url.Values, named func(string) []netip.Addr) (routeFilte
 	return f, nil
 }
 
-// match reports whether r passes every filter. A peer matches in either its
-// plain IPv4 or its IPv4-mapped IPv6 form.
+// setScope sets the filter's scope and what matching it needs.
+func (f *routeFilter) setScope(sc scope.Scope) {
+	f.scope, f.scoped = sc, !sc.IsZero()
+	f.needName, f.needVRF = sc.NeedsRouterName(), sc.NeedsVRF()
+}
+
+// match reports whether r passes every filter. A peer or router matches in
+// either its plain IPv4 or its IPv4-mapped IPv6 form.
 func (f *routeFilter) match(r *types.Route) bool {
 	ribs := f.ribs
 	if ribs == 0 {
@@ -190,11 +265,10 @@ func (f *routeFilter) match(r *types.Route) bool {
 	}
 	return (!f.prefix.IsValid() || f.pmatch.matches(f.prefix, r.Prefix)) &&
 		(f.origin == 0 || r.OriginASN() == f.origin) &&
-		(!f.peer.IsValid() || r.PeerAddr.Unmap() == f.peer) &&
 		(f.posture == "" || r.SecurityPosture == f.posture) &&
 		(f.afi == 0 || routeAFI(r.Prefix) == f.afi) &&
-		(!f.byRouter || slices.Contains(f.routers, r.Router.Unmap())) &&
-		ribs.Has(r.RIBType)
+		ribs.Has(r.RIBType) &&
+		(!f.scoped || f.scope.Matches(f.env.subject(r, f.needName, f.needVRF)))
 }
 
 // routeAFI is the address family of a route's prefix: 4 or 6. An
@@ -222,11 +296,11 @@ func (f *routeFilter) routes(t *routetable.Table) []*types.Route {
 		candidates = t.GetByPrefixIn(f.prefix, f.ribs)
 	case f.origin != 0:
 		candidates = t.GetByOriginASNIn(f.origin, f.ribs)
-	case f.peer.IsValid():
-		candidates = t.GetByPeerIn(f.peer, f.ribs)
+	case f.singlePeer().IsValid():
+		candidates = t.GetByPeerIn(f.singlePeer(), f.ribs)
 	case f.posture != "" && routetable.PostureIndexed(f.ribs):
 		candidates = t.GetByPostureIn(f.posture, f.ribs)
-	case f.posture != "" || f.byRouter || f.afi != 0:
+	case f.posture != "" || f.scoped || f.afi != 0:
 		candidates = t.AllIn(f.ribs)
 	default:
 		return t.AllIn(f.ribs)
@@ -239,4 +313,11 @@ func (f *routeFilter) routes(t *routetable.Table) []*types.Route {
 		}
 	}
 	return out
+}
+
+// singlePeer is the one peer address the filter allows, if it names one
+// host: what the peer index can look up. Invalid otherwise.
+func (f *routeFilter) singlePeer() netip.Addr {
+	a, _ := f.scope.SinglePeer()
+	return a
 }

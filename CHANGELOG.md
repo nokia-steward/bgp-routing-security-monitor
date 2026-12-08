@@ -30,8 +30,41 @@ the entries below.
   most from `Invalid` to `Valid` or `Unknown`, and with them posture, from
   path-suspect to secured, origin-only or unverified: RAVEN no longer
   verifies the router's own AS that FRR puts first (see Fixed).
+- `raven_routes_total` and `raven_route_table_size` have a `vrf` label
+  (configured VRF names, `global`, `unnamed`). Dashboards and alerts that
+  read raw series, without `sum`, now see one series per VRF: aggregate with
+  `sum without (vrf) (...)` (see Added).
+- Route tables in `raven routes`, `peers`, `status`, `audit` and
+  `rtr impact` have a `VRF` column, and the RD moved out of the peer column
+  into it; `raven watch` lines gain `router:` and `vrf:`. Scripts that parse
+  the table output by column position need updating; the JSON only gains
+  fields.
 
 ### Added
+- Named VRFs (see the [Named VRFs](docs/user-guide/vrfs.md) guide):
+  - **config:** `vrfs`, an ordered list of a name, RDs or RD patterns, and
+    optionally the routers it applies to (address, CIDR or sysName glob;
+    sysName patterns apply once the router's BMP Initiation has been seen).
+    A VRF comes from the BMP per-peer header's distinguisher: 0 is always
+    `global`, and an RD no entry names keeps its raw RD and counts as
+    `unnamed`. Nothing is dropped or merged.
+  - **filters:** `--vrf` and `--rd` (API `vrf` and `rd`) on `raven routes`,
+    `watch`, `explain`, `peers`, `status` and `audit`; `--vrf` on
+    `raven rtr impact` limits `by_peer`. An unknown VRF name is refused with
+    the known ones. `--router` also takes a CIDR or a sysName glob.
+  - **output:** `vrf` on routes, watch events, explain, peers, audit peer
+    rows, rtr impact `by_peer`, and webhook payloads, which also gain
+    `peer_type`; `route_table.by_vrf` in `/api/v1/status` and a by-VRF
+    section in `raven status`; `impact.by_vrf` in `/api/v1/rtr/impact`
+    (additive within `schema/rtr-impact.v1.json`).
+  - **metrics:** a `vrf` label on `raven_routes_total` and
+    `raven_route_table_size`, bounded by config; a `vrf` attribute on the
+    OpenTelemetry `raven.peer.routes`.
+  - **warning:** `raven serve` logs a WARN, once per BMP session, when a
+    session sends a VRF Loc-RIB with a non-zero RD and global-instance
+    Adj-RIB-In routes but no RD-instance peer: the pattern of a router that
+    reports VRF peers as global instance, as FRR 10.2.5 does, whose VRF
+    Adj-RIB-In routes then count as `global`.
 - RTR update impact: `raven rtr impact` and `GET /api/v1/rtr/impact` show,
   for each RTR update `raven serve` applied (an End of Data with a new
   serial, or a full sync: reconnect, Cache Reset, self-healing resync), what
@@ -185,6 +218,11 @@ the entries below.
   the running process's environment, and the Docker flag.
 
 ### Fixed
+- `raven rtr impact`'s `by_peer` merged peers across instances: it was keyed
+  by router, peer address and AS, so the same CE address in two VRFs, and
+  every VRF's Loc-RIB on a router (all at the zero address), were one entry.
+  Each peer instance is now its own entry, with `vrf`,
+  `peer_distinguisher` and `peer_type`.
 - A route whose AS_PATH has an AS_SET had ASPA `Unverifiable` with no
   `aspa_reason`. The reason now names the segment, for example
   `not ASPA-verified: AS_PATH segment 2 is an AS_SET {64500 64501}`.

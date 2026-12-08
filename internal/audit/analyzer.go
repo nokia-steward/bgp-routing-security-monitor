@@ -27,9 +27,19 @@ var postureOrder = map[string]int{
 // A route matches the address by its peer address. A Loc-RIB route has the
 // zero peer address (RFC 9069), so it matches by its monitored router's
 // address instead. Both are compared with IPv4-mapped forms unmapped, as
-// the API filter does. An empty address matches all routes. It is a pure
-// function: no I/O, no side-effects, safe to call from tests.
-func Analyze(addr string, rib types.RIBType, routes []*types.Route) *RouterAuditReport {
+// the API filter does. An empty address matches all routes. vrfOf names a
+// peer instance's VRF for its row (vrf.Resolver.OfPeer); nil names
+// distinguisher 0 global and every other one "". It is a pure function: no
+// I/O, no side-effects, safe to call from tests.
+func Analyze(addr string, rib types.RIBType, routes []*types.Route, vrfOf func(types.PeerRef) string) *RouterAuditReport {
+	if vrfOf == nil {
+		vrfOf = func(p types.PeerRef) string {
+			if p.Distinguisher == 0 {
+				return "global"
+			}
+			return ""
+		}
+	}
 	var local []*types.Route
 	for _, r := range routes {
 		if r.RIBType != rib {
@@ -140,6 +150,7 @@ func Analyze(addr string, rib types.RIBType, routes []*types.Route) *RouterAudit
 			Router:            peerKey.Router.String(),
 			PeerAddr:          peerKey.Addr.String(),
 			PeerDistinguisher: types.FormatRD(peerKey.Distinguisher),
+			VRF:               vrfOf(peerKey),
 			PeerASN:           pa.peerASN,
 			TotalRoutes:       pa.total,
 			PostureSummary:    pa.postures,

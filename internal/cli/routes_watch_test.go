@@ -143,7 +143,8 @@ func TestStatusAndPeersShowRouter(t *testing.T) {
 		if !strings.Contains(out, "ROUTER") {
 			t.Errorf("%s has no ROUTER column:\n%s", cmd, out)
 		}
-		for _, row := range [][]string{{"br1.nyc", "80.81.194.180", "12"}, {"192.0.2.2", "80.81.194.180", "34"}, {"br1.nyc", "80.81.194.180 rd 65000:100", "5"}} {
+		for _, row := range [][]string{{"br1.nyc", "global 80.81.194.180", "12"}, {"192.0.2.2", "global 80.81.194.180", "34"},
+			{"br1.nyc", "65000:100 80.81.194.180", "5"}} {
 			found := false
 			for _, line := range strings.Split(out, "\n") {
 				f := strings.Join(strings.Fields(line), " ")

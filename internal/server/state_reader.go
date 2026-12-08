@@ -6,6 +6,7 @@ import (
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/api"
 	ravenotel "github.com/nokia-steward/bgp-routing-security-monitor/internal/otel"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/vrf"
 )
 
 // Verify at compile time that *Server implements ravenotel.StateReader.
@@ -39,6 +40,7 @@ func (s *Server) PeerRouteCounts() []ravenotel.PeerRouteCount {
 			result = append(result, ravenotel.PeerRouteCount{
 				Router:            p.Router.String(),
 				PeerDistinguisher: api.FormatRD(p.Distinguisher),
+				VRF:               vrf.Label(s.vrfs.Name(p.Router, p.Distinguisher)),
 				PeerAddr:          p.Addr.String(),
 				PeerASN:           p.ASN,
 				RIB:               rib.String(),

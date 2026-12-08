@@ -18,6 +18,7 @@ nav = [
     { "CLI Reference" = "user-guide/cli-reference.md" },
     { "Security Postures" = "user-guide/security-postures.md" },
     { "Loc-RIB Monitoring" = "user-guide/loc-rib.md" },
+    { "Named VRFs" = "user-guide/vrfs.md" },
     { "Observability & Metrics" = "user-guide/observability.md" },
     { "Active Response" = "user-guide/active-response.md" },
   ] },

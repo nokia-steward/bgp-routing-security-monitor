@@ -47,16 +47,19 @@ scrape_configs:
 **Route counts by security posture and RIB:**
 
 ```text
-raven_routes_total{posture="secured", afi="ipv4", rib="adj-rib-in-pre"}
-raven_routes_total{posture="origin-only", afi="ipv4", rib="adj-rib-in-pre"}
-raven_routes_total{posture="path-suspect", afi="ipv4", rib="adj-rib-in-pre"}
-raven_routes_total{posture="path-only", afi="ipv4", rib="adj-rib-in-pre"}
-raven_routes_total{posture="unverified", afi="ipv4", rib="adj-rib-in-pre"}
-raven_routes_total{posture="origin-invalid", afi="ipv4", rib="adj-rib-in-pre"}
+raven_routes_total{posture="secured", afi="ipv4", rib="adj-rib-in-pre", vrf="global"}
+raven_routes_total{posture="origin-only", afi="ipv4", rib="adj-rib-in-pre", vrf="global"}
+raven_routes_total{posture="path-suspect", afi="ipv4", rib="adj-rib-in-pre", vrf="global"}
+raven_routes_total{posture="path-only", afi="ipv4", rib="adj-rib-in-pre", vrf="global"}
+raven_routes_total{posture="unverified", afi="ipv4", rib="adj-rib-in-pre", vrf="global"}
+raven_routes_total{posture="origin-invalid", afi="ipv4", rib="adj-rib-in-pre", vrf="global"}
 ```
 
-Same metrics available with `afi="ipv6"`, and with `rib="adj-rib-in-post"`
-and `rib="loc-rib"`. Every combination of `posture`, `afi` and `rib` is
+Same metrics available with `afi="ipv6"`, with `rib="adj-rib-in-post"`
+and `rib="loc-rib"`, and with each `vrf`: every configured
+[VRF](vrfs.md) name, `global` (distinguisher 0) and `unnamed` (every RD no
+configured VRF names, added up; never a raw RD, so the series count is
+fixed by config). Every combination of `posture`, `afi`, `rib` and `vrf` is
 exported, at 0 when it has no routes.
 
 `raven_routes_total` counts the routes your routers received (Adj-RIB-In
@@ -70,10 +73,22 @@ mixes the two directions.
 **Route table size by RIB:**
 
 ```text
-raven_route_table_size{rib="adj-rib-in-pre"}     # Routes in the table, one series per RIB
-raven_route_table_size{rib="adj-rib-in-post"}
-raven_route_table_size{rib="loc-rib"}
+raven_route_table_size{rib="adj-rib-in-pre", vrf="global"}  # Routes in the table, one series per RIB and VRF
+raven_route_table_size{rib="adj-rib-in-post", vrf="global"}
+raven_route_table_size{rib="loc-rib", vrf="internet-mobile"}
 ```
+
+!!! warning "Breaking change: vrf label on raven_routes_total and raven_route_table_size"
+    Both metrics gained a `vrf` label (configured VRF names, `global`,
+    `unnamed`). A query that reads raw series, without `sum`, now gets one
+    series per VRF. To keep the old values, aggregate the label away:
+
+    ```promql
+    sum without (vrf) (raven_routes_total{rib="adj-rib-in-pre"})
+    sum without (vrf) (raven_route_table_size)
+    ```
+
+    Queries that already `sum` or `sum by (posture)` are unaffected.
 
 !!! warning "Breaking change: rib label on raven_routes_total and raven_route_table_size"
     Both metrics gained a `rib` label. They used to count Adj-RIB-In

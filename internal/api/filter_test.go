@@ -317,11 +317,11 @@ func TestRoutesRIB(t *testing.T) {
 	}
 
 	// A watch without rib streams the default view, as routes lists it.
-	def, err := parseRouteFilter(url.Values{}, nil)
+	def, err := parseRouteFilter(url.Values{}, filterEnv{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := parseRouteFilter(url.Values{"rib": {"adj-rib-out-pre"}}, nil)
+	out, err := parseRouteFilter(url.Values{"rib": {"adj-rib-out-pre"}}, filterEnv{})
 	if err != nil {
 		t.Fatal(err)
 	}

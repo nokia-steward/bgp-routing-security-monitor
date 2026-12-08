@@ -24,6 +24,14 @@ These persistent flags are accepted by every command:
     no `--format`.
     Each command's flag table below lists whether it accepts `--format`.
 
+!!! note "VRF filters"
+    `raven routes`, `watch`, `explain`, `peers`, `status` and `audit` take
+    `--vrf` (configured VRF names, `global`, `unnamed`; comma-separated) and
+    `--rd` (raw RDs or RD patterns); `raven rtr impact` takes `--vrf`. Their
+    tables have a `VRF` column: the VRF name, or the raw RD when no
+    configured VRF names the instance. `--router` takes an address or CIDR,
+    or a BMP sysName or sysName glob. See [Named VRFs](vrfs.md).
+
 ---
 
 ## raven serve
@@ -238,6 +246,9 @@ raven routes --prefix 203.0.113.0/24 --peer 198.51.100.1
 raven routes --posture path-suspect --format wide
 raven routes --rib adj-rib-out-pre --posture origin-invalid
 raven routes --rib loc-rib
+raven routes --vrf global --prefix 0.0.0.0/0          # a default route in the global table
+raven routes --vrf internet-mobile --rib loc-rib
+raven routes --rd 65000:300                           # an RD no configured VRF names
 raven routes --rib pre-policy,post-policy --prefix 203.0.113.0/24
 raven routes --format json
 raven routes --rib loc-rib --posture origin-invalid --limit 10000
@@ -612,7 +623,7 @@ raven explain --prefix <prefix> [--peer <addr>] [--router <name|addr>] [--rib <r
 | Flag | Meaning |
 |---|---|
 | `--prefix` | The prefix, matched exactly (required) |
-| `--peer`, `--router`, `--rib` | Filter as on `raven routes`; the default view is the same (Adj-RIB-In pre-policy and Loc-RIB) |
+| `--peer`, `--router`, `--rib`, `--vrf`, `--rd` | Filter as on `raven routes`; the default view is the same (Adj-RIB-In pre-policy and Loc-RIB). The first line names the route's VRF and RD |
 | `--format` | `table` (default) or `json`, the answer of `/api/v1/routes/explain` |
 
 There is one section per matching route: a prefix heard from three peers has
@@ -762,6 +773,7 @@ raven watch
 raven watch --once --posture origin-invalid   # in a script: exit when the stream ends
 raven watch --posture path-suspect
 raven watch --router edge1 --posture origin-invalid
+raven watch --vrf global --prefix 0.0.0.0/0     # each line names router: and vrf:
 raven watch --peer 198.51.100.1
 raven watch --prefix 203.0.113.0/24 --origin-asn 64502
 raven watch --rib loc-rib --posture origin-invalid
@@ -1844,6 +1856,7 @@ raven rtr impact --limit 1 --format json
 | `--since` | Only updates since a duration ago (`1h`) or an RFC 3339 time |
 | `--min-routes` | Only updates that changed at least this many routes |
 | `--limit` | At most this many updates (default 20; 0 for all). `--limit 1` shows the update in detail |
+| `--vrf` | List only these VRFs' peers in each update's `by_peer` (configured names, `global`, `unnamed`; comma-separated). Other lists stay whole; `by_vrf` always counts every VRF |
 | `--format` | `table` (default) or `json` (the API's answer, `schema/rtr-impact.v1.json`) |
 
 An update is a cache's End of Data that brought a new serial, or any full

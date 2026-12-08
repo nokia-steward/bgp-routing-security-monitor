@@ -42,6 +42,10 @@ type impactResolver struct{ s *Server }
 
 func (r impactResolver) CacheID(o store.Owner) string { return r.s.rtrRegistry.CacheID(o) }
 
+func (r impactResolver) VRFName(router netip.Addr, rd uint64) string {
+	return r.s.vrfs.Name(router, rd)
+}
+
 func (r impactResolver) RouterName(router netip.Addr) string {
 	if r.s.bmpListen == nil {
 		return ""

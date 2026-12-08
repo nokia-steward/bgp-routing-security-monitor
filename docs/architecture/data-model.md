@@ -126,7 +126,9 @@ Adj-RIB-In pre-policy plus Loc-RIB, the routes a query returns when it
 names no RIB. `ROUTES` in `raven peers` is a BGP peer's Adj-RIB-In
 pre-policy routes, comparable to the received-routes count on the router,
 and a Loc-RIB instance's Loc-RIB routes. `raven_routes_total` and
-`raven_route_table_size` count each RIB under its own `rib` label.
+`raven_route_table_size` count each RIB under its own `rib` label, and
+each VRF under a `vrf` label: a configured name, `global` for
+distinguisher 0, or `unnamed` (see [Named VRFs](../user-guide/vrfs.md)).
 Adj-RIB-Out routes are counted separately, in the `OUT` column and in
 `raven_adj_rib_out_routes_total`, so received and sent routes never add up
 into one number.

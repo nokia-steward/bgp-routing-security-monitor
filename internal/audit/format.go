@@ -5,21 +5,23 @@ import (
 	"encoding/json"
 	"fmt"
 	"text/tabwriter"
+
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/scope"
 )
 
-// peerLabel is a peer row's PEER cell: its address, with the VRF's RD for a
-// peer outside the global instance, and its router for a Loc-RIB row, whose
-// address is zero.
+// peerLabel is a peer row's PEER cell: its address, and its router for a
+// Loc-RIB row, whose address is zero. Its instance is in the VRF cell.
 func (p PeerAuditReport) peerLabel() string {
 	s := p.PeerAddr
 	if s == "0.0.0.0" || s == "::" {
 		s = "loc-rib of " + p.Router
 	}
-	if p.PeerDistinguisher != "" {
-		s += " rd " + p.PeerDistinguisher
-	}
 	return s
 }
+
+// vrfLabel is a peer row's VRF cell: its VRF name, or its raw RD when no
+// configured VRF names it.
+func (p PeerAuditReport) vrfLabel() string { return scope.DisplayVRF(p.VRF, p.PeerDistinguisher) }
 
 // FormatTable renders the report as a human-readable table using text/tabwriter.
 func FormatTable(r *RouterAuditReport) string {
@@ -54,10 +56,10 @@ func FormatTable(r *RouterAuditReport) string {
 	if len(r.Peers) > 0 {
 		fmt.Fprintln(&buf, "  PEERS")
 		tw := tabwriter.NewWriter(&buf, 0, 0, 3, ' ', 0)
-		fmt.Fprintln(tw, "  PEER\tASN\tROUTES\tROV\tASPA")
+		fmt.Fprintln(tw, "  PEER\tVRF\tASN\tROUTES\tROV\tASPA")
 		for _, p := range r.Peers {
-			fmt.Fprintf(tw, "  %s\tAS%d\t%d\t%.0f%%\t%.0f%%\n",
-				p.peerLabel(), p.PeerASN, p.TotalRoutes, p.ROVCoverage*100, p.ASPACoverage*100)
+			fmt.Fprintf(tw, "  %s\t%s\tAS%d\t%d\t%.0f%%\t%.0f%%\n",
+				p.peerLabel(), p.vrfLabel(), p.PeerASN, p.TotalRoutes, p.ROVCoverage*100, p.ASPACoverage*100)
 		}
 		tw.Flush()
 		fmt.Fprintln(&buf)
@@ -132,11 +134,11 @@ func FormatMarkdown(r *RouterAuditReport) string {
 
 	if len(r.Peers) > 0 {
 		fmt.Fprintf(&buf, "## Peers\n\n")
-		fmt.Fprintln(&buf, "| Peer | ASN | Routes | ROV | ASPA |")
-		fmt.Fprintln(&buf, "|---|---|---|---|---|")
+		fmt.Fprintln(&buf, "| Peer | VRF | ASN | Routes | ROV | ASPA |")
+		fmt.Fprintln(&buf, "|---|---|---|---|---|---|")
 		for _, p := range r.Peers {
-			fmt.Fprintf(&buf, "| %s | AS%d | %d | %.0f%% | %.0f%% |\n",
-				p.peerLabel(), p.PeerASN, p.TotalRoutes, p.ROVCoverage*100, p.ASPACoverage*100)
+			fmt.Fprintf(&buf, "| %s | %s | AS%d | %d | %.0f%% | %.0f%% |\n",
+				p.peerLabel(), p.vrfLabel(), p.PeerASN, p.TotalRoutes, p.ROVCoverage*100, p.ASPACoverage*100)
 		}
 		fmt.Fprintln(&buf)
 	}

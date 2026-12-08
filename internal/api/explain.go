@@ -40,7 +40,7 @@ func (s *Server) handleExplain(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "explain matches the prefix exactly: match must be exact or absent", http.StatusBadRequest)
 		return
 	}
-	f, err := parseRouteFilter(q, s.routersNamed)
+	f, err := parseRouteFilter(q, s.filterEnv())
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -54,7 +54,9 @@ func (s *Server) handleExplain(w http.ResponseWriter, r *http.Request) {
 			name = s.routerName(route.Router)
 			names[route.Router] = name
 		}
-		resp.Routes = append(resp.Routes, s.explainer.Explain(route, name, now))
+		ex := s.explainer.Explain(route, name, now)
+		ex.Route.VRF = s.vrfs.Of(route)
+		resp.Routes = append(resp.Routes, ex)
 	}
 	writeJSON(w, resp)
 }

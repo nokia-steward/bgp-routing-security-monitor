@@ -36,6 +36,7 @@ import (
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/validation"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/validation/aspa"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/vrf"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/whatif"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
@@ -58,9 +59,11 @@ const otelShutdownTimeout = 5 * time.Second
 
 // Server is the top-level RAVEN daemon that owns all subsystems.
 type Server struct {
-	cfg       *config.Config
-	log       *slog.Logger
-	table     *routetable.Table
+	cfg   *config.Config
+	log   *slog.Logger
+	table *routetable.Table
+	// vrfs names peer instances' VRFs (the vrfs config).
+	vrfs      *vrf.Resolver
 	bmpListen *bmp.Listener
 	vrpStore  *store.VRPStore
 	aspaStore *store.ASPAStore
@@ -157,6 +160,9 @@ type Server struct {
 
 // emitEvent hands ev to the event engine.
 func (s *Server) emitEvent(ev events.Event) {
+	if ev.Route != nil {
+		ev.VRF = s.vrfs.Of(ev.Route)
+	}
 	if s.testEmitted != nil {
 		s.testEmitted(ev)
 	}
@@ -245,10 +251,21 @@ func New(cfg *config.Config, log *slog.Logger) (*Server, error) {
 	// Metric labels name routers as the BMP metrics do: sysName, else address.
 	engine.SetRouterNamer(srv.bmpListen.RouterName)
 
+	// VRF names, from the vrfs config. A router's cached names are
+	// dropped when its Initiation arrives, so sysName patterns apply.
+	vrfDefs, err := vrf.Compile(cfg.VRFs)
+	if err != nil {
+		return nil, err
+	}
+	srv.vrfs = vrf.NewResolver(vrfDefs, srv.bmpListen.RouterName)
+	srv.bmpListen.SetInitiationHook(srv.vrfs.Invalidate)
+	metrics.InitVRFs(srv.vrfs.Names())
+
 	// Existing API server
 	srv.bmpListen.SetAllowedRouters(allowed)
 	srv.apiSrv = api.NewServer(table, srv.bmpListen, vrpStore, log, buildinfo.Version)
 	srv.apiSrv.SetROVExplainer(engine)
+	srv.apiSrv.SetVRFResolver(srv.vrfs)
 	srv.rtrRegistry = &rtr.Registry{}
 	srv.apiSrv.SetExplainer(&explain.Builder{Engine: engine, ASPA: aspaStore, Caches: srv.rtrRegistry})
 	history := cfg.RTR.Impact.History
@@ -266,7 +283,7 @@ func New(cfg *config.Config, log *slog.Logger) (*Server, error) {
 	whatifHandler.RegisterRoutes(srv.apiSrv.Mux())
 
 	// Audit endpoint
-	auditHandler := api.NewAuditHandler(table)
+	auditHandler := api.NewAuditHandler(table, srv.vrfs)
 	auditHandler.RegisterRoutes(srv.apiSrv.Mux())
 
 	return srv, nil
@@ -1026,16 +1043,18 @@ func (s *Server) queueRemoval(p *pendingRemoval) {
 // label (metrics.RouteRIBs): the inbound RIBs and the Loc-RIB.
 var metricRIBs = []types.RIBType{types.AdjRIBInPre, types.AdjRIBInPost, types.LocRIB}
 
-// routeCountKey is a route count's RIB, posture and address family.
+// routeCountKey is a route count's RIB, posture, address family and VRF
+// label (vrf.Label: a configured name, global or unnamed).
 type routeCountKey struct {
 	rib     types.RIBType
 	posture string
 	afi     string
+	vrf     string
 }
 
-// routeCounts counts the table's routes by RIB, posture and address family,
-// in one pass that copies no route. A route without a posture counts as
-// unverified.
+// routeCounts counts the table's routes by RIB, posture, address family and
+// VRF label, in one pass that copies no route. A route without a posture
+// counts as unverified.
 func (s *Server) routeCounts() map[routeCountKey]int64 {
 	counts := make(map[routeCountKey]int64)
 	sc := s.table.NewScan()
@@ -1049,7 +1068,7 @@ func (s *Server) routeCounts() map[routeCountKey]int64 {
 			if r.Prefix.Addr().Is6() {
 				afi = "ipv6"
 			}
-			counts[routeCountKey{r.RIBType, posture, afi}]++
+			counts[routeCountKey{r.RIBType, posture, afi, vrf.Label(s.vrfs.Of(r))}]++
 		}
 	}
 	return counts
@@ -1062,20 +1081,31 @@ func (s *Server) routeCounts() map[routeCountKey]int64 {
 // their last value.
 func (s *Server) updateRouteMetrics() {
 	counts := s.routeCounts()
-	var size types.RIBCounts
-	for _, posture := range metrics.Postures {
-		for _, afi := range metrics.AFIs {
-			for _, rib := range metricRIBs {
-				n := counts[routeCountKey{rib, posture, afi}]
-				metrics.RoutesTotal.WithLabelValues(posture, afi, rib.String()).Set(float64(n))
-				size[rib] += uint64(n)
+	labels := s.vrfs.Labels()
+	for _, v := range labels {
+		var size types.RIBCounts
+		for _, posture := range metrics.Postures {
+			for _, afi := range metrics.AFIs {
+				for _, rib := range metricRIBs {
+					n := counts[routeCountKey{rib, posture, afi, v}]
+					metrics.RoutesTotal.WithLabelValues(posture, afi, rib.String(), v).Set(float64(n))
+					size[rib] += uint64(n)
+				}
 			}
-			metrics.AdjRIBOutRoutesTotal.WithLabelValues(posture, afi).Set(
-				float64(counts[routeCountKey{types.AdjRIBOutPre, posture, afi}]))
+		}
+		for _, rib := range metricRIBs {
+			metrics.RouteTableSize.WithLabelValues(rib.String(), v).Set(float64(size[rib]))
 		}
 	}
-	for _, rib := range metricRIBs {
-		metrics.RouteTableSize.WithLabelValues(rib.String()).Set(float64(size[rib]))
+	// Adj-RIB-Out keeps no vrf label: summed over every VRF.
+	for _, posture := range metrics.Postures {
+		for _, afi := range metrics.AFIs {
+			var n int64
+			for _, v := range labels {
+				n += counts[routeCountKey{types.AdjRIBOutPre, posture, afi, v}]
+			}
+			metrics.AdjRIBOutRoutesTotal.WithLabelValues(posture, afi).Set(float64(n))
+		}
 	}
 }
 

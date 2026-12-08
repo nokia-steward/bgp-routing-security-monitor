@@ -27,7 +27,7 @@ func TestAnalyzeOneRIB(t *testing.T) {
 		mk(types.LocRIB, "0.0.0.0", 0, "2.0.0.0/24"),
 	}
 
-	pre := Analyze("192.0.2.1", types.AdjRIBInPre, routes)
+	pre := Analyze("192.0.2.1", types.AdjRIBInPre, routes, nil)
 	if pre.RIB != "adj-rib-in-pre" || pre.TotalRoutes != 3 || len(pre.Peers) != 3 {
 		t.Fatalf("adj-rib-in-pre audit: rib %q, %d routes, %d peer rows; want adj-rib-in-pre, 3, 3", pre.RIB, pre.TotalRoutes, len(pre.Peers))
 	}
@@ -42,21 +42,22 @@ func TestAnalyzeOneRIB(t *testing.T) {
 		t.Errorf("peer rows' distinguishers %v, want \"\", 65000:1 and 65000L:1 apart", rds)
 	}
 
-	if post := Analyze("192.0.2.1", types.AdjRIBInPost, routes); post.TotalRoutes != 1 || post.RIB != "adj-rib-in-post" {
+	if post := Analyze("192.0.2.1", types.AdjRIBInPost, routes, nil); post.TotalRoutes != 1 || post.RIB != "adj-rib-in-post" {
 		t.Errorf("adj-rib-in-post audit: %d routes (rib %q), want 1", post.TotalRoutes, post.RIB)
 	}
 
-	loc := Analyze(router.String(), types.LocRIB, routes)
+	loc := Analyze(router.String(), types.LocRIB, routes, nil)
 	if loc.TotalRoutes != 2 || len(loc.Peers) != 1 {
 		t.Fatalf("Loc-RIB audit by router address: %d routes, %d peer rows; want 2, 1", loc.TotalRoutes, len(loc.Peers))
 	}
-	if got := Analyze("0.0.0.0", types.LocRIB, routes); got.TotalRoutes != 0 {
+	if got := Analyze("0.0.0.0", types.LocRIB, routes, nil); got.TotalRoutes != 0 {
 		t.Errorf("Loc-RIB audit by the zero address: %d routes, want 0 (matched by router)", got.TotalRoutes)
 	}
 	if !strings.Contains(FormatTable(loc), "loc-rib of "+router.String()) || !strings.Contains(FormatTable(loc), "RIB:           loc-rib") {
 		t.Errorf("Loc-RIB audit table:\n%s", FormatTable(loc))
 	}
-	if !strings.Contains(FormatTable(pre), "192.0.2.1 rd 65000L:1") || !strings.Contains(FormatMarkdown(pre), "| RIB | adj-rib-in-pre |") {
+	if !strings.Contains(strings.Join(strings.Fields(FormatTable(pre)), " "), "192.0.2.1 65000L:1 AS") ||
+		!strings.Contains(FormatMarkdown(pre), "| RIB | adj-rib-in-pre |") || !strings.Contains(FormatMarkdown(pre), "| 65000L:1 |") {
 		t.Errorf("pre-policy audit output:\n%s\n%s", FormatTable(pre), FormatMarkdown(pre))
 	}
 }
@@ -71,10 +72,10 @@ func TestAnalyzeUnmapsAddresses(t *testing.T) {
 	loc.Router, loc.PeerType, loc.RIBType = netip.MustParseAddr("::ffff:192.0.2.3"), types.PeerTypeLocRIB, types.LocRIB
 	routes := []*types.Route{peer, loc}
 
-	if got := Analyze("192.0.2.1", types.AdjRIBInPre, routes); got.TotalRoutes != 1 {
+	if got := Analyze("192.0.2.1", types.AdjRIBInPre, routes, nil); got.TotalRoutes != 1 {
 		t.Errorf("adj-rib-in-pre audit of 192.0.2.1: %d routes, want 1 (peer ::ffff:192.0.2.1)", got.TotalRoutes)
 	}
-	if got := Analyze("192.0.2.3", types.LocRIB, routes); got.TotalRoutes != 1 {
+	if got := Analyze("192.0.2.3", types.LocRIB, routes, nil); got.TotalRoutes != 1 {
 		t.Errorf("Loc-RIB audit of 192.0.2.3: %d routes, want 1 (router ::ffff:192.0.2.3)", got.TotalRoutes)
 	}
 }

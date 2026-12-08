@@ -32,6 +32,13 @@ func decodeNumbers(t *testing.T, b []byte) any {
 type impactNames struct{}
 
 func (impactNames) CacheID(o store.Owner) string { return "rpki-b:3323" }
+func (impactNames) VRFName(_ netip.Addr, rd uint64) string {
+	if rd == 0 {
+		return "global"
+	}
+	return ""
+}
+
 func (impactNames) RouterName(netip.Addr) string { return "edge" }
 
 // collectedImpact makes records the way raven serve does: an incremental
@@ -98,6 +105,9 @@ func TestImpactContract(t *testing.T) {
 		"masked": reflect.TypeOf(impact.Masked{}), "impact": reflect.TypeOf(impact.Impact{})} {
 		props := defs[def].(map[string]any)["properties"].(map[string]any)
 		for i := range typ.NumField() {
+			if !typ.Field(i).IsExported() {
+				continue // not part of the JSON
+			}
 			name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
 			if _, ok := props[name]; !ok {
 				t.Errorf("%s.%s is written but not in %s", def, name, impactSchemaPath)

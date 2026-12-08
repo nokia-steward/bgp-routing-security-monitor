@@ -40,6 +40,7 @@ type RouteRef struct {
 	Prefix            string   `json:"prefix"`
 	Router            string   `json:"router"`
 	RouterName        string   `json:"router_name,omitempty"`
+	VRF               string   `json:"vrf"` // as /api/v1/routes gives it; set by the API
 	PeerDistinguisher string   `json:"peer_distinguisher,omitempty"`
 	PeerType          string   `json:"peer_type"`
 	PeerAddr          string   `json:"peer"`

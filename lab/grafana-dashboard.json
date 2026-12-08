@@ -340,7 +340,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "raven_routes_total{rib=~\"adj-rib-in-pre|\"}",
+          "expr": "sum without (vrf) (raven_routes_total{rib=~\"adj-rib-in-pre|\"})",
           "legendFormat": "{{posture}}",
           "refId": "A"
         }

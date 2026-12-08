@@ -41,11 +41,14 @@ type RouteCount struct {
 type PeerRouteCount struct {
 	Router            string
 	PeerDistinguisher string
-	PeerAddr          string
-	RIB               string // the RIB counted, e.g. adj-rib-in-pre; inbound and outbound apart
-	PeerASN           uint32
-	Posture           string
-	Count             int64
+	// VRF is the instance's vrf label: a configured VRF name, global or
+	// unnamed (bounded by config, as the Prometheus vrf label).
+	VRF      string
+	PeerAddr string
+	RIB      string // the RIB counted, e.g. adj-rib-in-pre; inbound and outbound apart
+	PeerASN  uint32
+	Posture  string
+	Count    int64
 }
 
 // BMPSessionState holds the up/down state for one router's BMP session.

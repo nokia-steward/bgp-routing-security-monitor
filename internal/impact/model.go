@@ -10,7 +10,11 @@
 // federation.md), so the summary can embed an "impact" block as is.
 package impact
 
-import "time"
+import (
+	"cmp"
+	"slices"
+	"time"
+)
 
 // SchemaVersion is the record format's version (schema/rtr-impact.v1.json).
 const SchemaVersion = 1
@@ -145,16 +149,26 @@ type Impact struct {
 	// RoutesChanged counts routes, in every RIB, whose ROV state, ASPA
 	// state or posture changed; DefaultViewRoutesChanged those in the
 	// default view (types.DefaultView).
-	RoutesChanged            int            `json:"routes_changed"`
-	DefaultViewRoutesChanged int            `json:"default_view_routes_changed"`
-	Classes                  Classes        `json:"classes"`
-	Transitions              []Transition   `json:"transitions"`
-	TopVRPs                  []VRPImpact    `json:"top_vrps"`
-	ByPeer                   []PeerImpact   `json:"by_peer"`
-	TopPrefixes              []PrefixImpact `json:"top_prefixes"`
-	TopOriginASNs            []ASNImpact    `json:"top_origin_asns"`
+	RoutesChanged            int          `json:"routes_changed"`
+	DefaultViewRoutesChanged int          `json:"default_view_routes_changed"`
+	Classes                  Classes      `json:"classes"`
+	Transitions              []Transition `json:"transitions"`
+	TopVRPs                  []VRPImpact  `json:"top_vrps"`
+	ByPeer                   []PeerImpact `json:"by_peer"`
+	// ByVRF counts the changed routes per VRF (vrf.Label: a configured
+	// name, global or unnamed), every VRF with any; bounded by config.
+	ByVRF         []VRFImpact    `json:"by_vrf"`
+	TopPrefixes   []PrefixImpact `json:"top_prefixes"`
+	TopOriginASNs []ASNImpact    `json:"top_origin_asns"`
 	// ListsTruncated: some list above held more entries than it shows.
 	ListsTruncated bool `json:"lists_truncated"`
+
+	// peersByVRF holds, per VRF label, that VRF's top peers (at most top
+	// each), so that ForVRFs can list a VRF's peers even when none of
+	// them is in the overall by_peer. Not part of the JSON.
+	peersByVRF map[string][]PeerImpact
+	vrfCut     map[string]bool // VRFs whose peersByVRF list was cut at top
+	top        int
 	// TopListsApproximate: top_vrps, top_prefixes or top_origin_asns
 	// came from a bounded counter that had to evict, so their counts may
 	// be overestimates (space-saving).
@@ -217,13 +231,70 @@ type VRPImpact struct {
 
 // PeerImpact is the changed routes of one router and peer.
 type PeerImpact struct {
-	Router        string         `json:"router"`
-	RouterName    string         `json:"router_name,omitempty"`
-	Peer          string         `json:"peer"`
-	PeerASN       uint32         `json:"peer_asn"`
-	RoutesChanged int            `json:"routes_changed"`
-	ByRIB         map[string]int `json:"by_rib"`
-	Transitions   []Transition   `json:"transitions"`
+	Router     string `json:"router"`
+	RouterName string `json:"router_name,omitempty"`
+	// VRF is the peer instance's VRF: a configured vrfs name, global for
+	// distinguisher 0, or "" when no configured VRF names its RD, which
+	// PeerDistinguisher then gives. PeerType is the BMP peer type.
+	VRF               string         `json:"vrf"`
+	PeerDistinguisher string         `json:"peer_distinguisher,omitempty"`
+	PeerType          string         `json:"peer_type"`
+	Peer              string         `json:"peer"`
+	PeerASN           uint32         `json:"peer_asn"`
+	RoutesChanged     int            `json:"routes_changed"`
+	ByRIB             map[string]int `json:"by_rib"`
+	Transitions       []Transition   `json:"transitions"`
+}
+
+// VRFImpact is the changed routes of one VRF.
+type VRFImpact struct {
+	VRF    string `json:"vrf"` // a configured name, global or unnamed
+	Routes int    `json:"routes"`
+}
+
+// ForVRFs returns im with by_peer listing only the peers of the VRFs named
+// (vrf.Label values: configured names, global, unnamed), at most as many
+// as by_peer holds, busiest first. Every other field is im's. With no
+// names it returns im unchanged.
+func (im Impact) ForVRFs(vrfs []string) Impact {
+	if len(vrfs) == 0 {
+		return im
+	}
+	var peers []PeerImpact
+	for _, v := range vrfs {
+		peers = append(peers, im.peersByVRF[v]...)
+		if im.vrfCut[v] {
+			im.ListsTruncated = true
+		}
+	}
+	slices.SortStableFunc(peers, comparePeerImpacts)
+	if len(peers) > im.top {
+		peers = peers[:im.top]
+		im.ListsTruncated = true
+	}
+	if peers == nil {
+		peers = []PeerImpact{}
+	}
+	im.ByPeer = peers
+	return im
+}
+
+// comparePeerImpacts orders by_peer: most routes changed first, then by
+// router, VRF RD and peer.
+func comparePeerImpacts(x, y PeerImpact) int {
+	if c := cmp.Compare(y.RoutesChanged, x.RoutesChanged); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(x.Router, y.Router); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(x.PeerDistinguisher, y.PeerDistinguisher); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(x.Peer, y.Peer); c != 0 {
+		return c
+	}
+	return cmp.Compare(x.PeerASN, y.PeerASN)
 }
 
 // PrefixImpact is the changed routes of one prefix and origin.

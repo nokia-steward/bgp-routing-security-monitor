@@ -22,14 +22,17 @@ type RouterAuditReport struct {
 // address), in one instance (PeerDistinguisher, always present, "" for a
 // global-instance peer).
 type PeerAuditReport struct {
-	Router            string         `json:"router"`
-	PeerAddr          string         `json:"peer_addr"`
-	PeerDistinguisher string         `json:"peer_distinguisher"`
-	PeerASN           uint32         `json:"peer_asn"`
-	TotalRoutes       int            `json:"total_routes"`
-	PostureSummary    map[string]int `json:"posture_summary"`
-	ROVCoverage       float64        `json:"rov_coverage"`
-	ASPACoverage      float64        `json:"aspa_coverage"`
+	Router            string `json:"router"`
+	PeerAddr          string `json:"peer_addr"`
+	PeerDistinguisher string `json:"peer_distinguisher"`
+	// VRF is the peer instance's VRF: a configured vrfs name, global for
+	// distinguisher 0, or "" when no configured VRF names its RD.
+	VRF            string         `json:"vrf"`
+	PeerASN        uint32         `json:"peer_asn"`
+	TotalRoutes    int            `json:"total_routes"`
+	PostureSummary map[string]int `json:"posture_summary"`
+	ROVCoverage    float64        `json:"rov_coverage"`
+	ASPACoverage   float64        `json:"aspa_coverage"`
 }
 
 // OffenderEntry describes an origin ASN contributing origin-invalid or path-suspect routes.

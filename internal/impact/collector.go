@@ -45,6 +45,10 @@ type Resolver interface {
 	CacheID(o store.Owner) string
 	// RouterName is a monitored router's BMP sysName; "" if none.
 	RouterName(router netip.Addr) string
+	// VRFName is the VRF name of the peer instance with distinguisher rd
+	// on router (vrf.Resolver.Name): a configured name, global for 0, or
+	// "" when none names it.
+	VRFName(router netip.Addr, rd uint64) string
 }
 
 // PassStats is a finished revalidation pass's counters
@@ -314,15 +318,20 @@ func vrpItems(vs []types.VRP) []VRP {
 
 type transKey struct{ dim, from, to string }
 
+// peerKey is one peer on one router, in one instance: the same address in
+// two VRFs, or every VRF's Loc-RIB on one router (all at the zero
+// address), is that many peers.
 type peerKey struct {
 	router, peer netip.Addr
+	rd           uint64
 	asn          uint32
 }
 
 type peerAgg struct {
-	routes int
-	byRIB  map[string]int
-	trans  map[transKey]int
+	routes   int
+	peerType uint8
+	byRIB    map[string]int
+	trans    map[transKey]int
 }
 
 type prefixKey struct {
@@ -373,10 +382,10 @@ func (a *aggregate) add(old, upd *types.Route) {
 	a.classes.CoverageGained += b2i(cl.CoverageGained > 0)
 	a.classes.InvalidCleared += b2i(cl.InvalidCleared > 0)
 
-	pk := peerKey{upd.Router, upd.PeerAddr, upd.PeerASN}
+	pk := peerKey{upd.Router.Unmap(), upd.PeerAddr.Unmap(), upd.PeerDistinguisher, upd.PeerASN}
 	pa := a.peers[pk]
 	if pa == nil {
-		pa = &peerAgg{byRIB: map[string]int{}, trans: map[transKey]int{}}
+		pa = &peerAgg{peerType: upd.PeerType, byRIB: map[string]int{}, trans: map[transKey]int{}}
 		a.peers[pk] = pa
 	}
 	pa.routes++
@@ -462,24 +471,60 @@ func (a *aggregate) impact(top int, res Resolver) Impact {
 		if c := x.router.Compare(y.router); c != 0 {
 			return c
 		}
+		if c := cmp.Compare(types.FormatRD(x.rd), types.FormatRD(y.rd)); c != 0 {
+			return c
+		}
 		if c := x.peer.Compare(y.peer); c != 0 {
 			return c
 		}
 		return cmp.Compare(x.asn, y.asn)
 	})
-	for i, k := range keys {
-		if i == top {
-			im.ListsTruncated = true
-			break
-		}
+	// by_peer is the top peers overall; peersByVRF the top peers of each
+	// VRF, for ForVRFs; by_vrf every VRF's count.
+	im.top, im.peersByVRF, im.vrfCut = top, map[string][]PeerImpact{}, map[string]bool{}
+	vrfRoutes := map[string]int{}
+	for _, k := range keys {
 		pa := a.peers[k]
-		pi := PeerImpact{Router: k.router.String(), Peer: k.peer.String(), PeerASN: k.asn,
+		name := vrfName(res, k.router, k.rd)
+		label := name
+		if label == "" {
+			label = vrfUnnamed
+		}
+		vrfRoutes[label] += pa.routes
+		inTop := len(im.ByPeer) < top
+		inVRF := len(im.peersByVRF[label]) < top
+		if !inTop {
+			im.ListsTruncated = true
+		}
+		if !inVRF {
+			im.vrfCut[label] = true
+		}
+		if !inTop && !inVRF {
+			continue
+		}
+		pi := PeerImpact{Router: k.router.String(), VRF: name, PeerDistinguisher: types.FormatRD(k.rd),
+			PeerType: types.PeerTypeName(pa.peerType), Peer: k.peer.String(), PeerASN: k.asn,
 			RoutesChanged: pa.routes, ByRIB: pa.byRIB, Transitions: transitionList(pa.trans)}
 		if res != nil {
 			pi.RouterName = res.RouterName(k.router)
 		}
-		im.ByPeer = append(im.ByPeer, pi)
+		if inTop {
+			im.ByPeer = append(im.ByPeer, pi)
+		}
+		if inVRF {
+			im.peersByVRF[label] = append(im.peersByVRF[label], pi)
+		}
 	}
+	im.ByVRF = make([]VRFImpact, 0, len(vrfRoutes))
+	for v, n := range vrfRoutes {
+		im.ByVRF = append(im.ByVRF, VRFImpact{VRF: v, Routes: n})
+	}
+	slices.SortFunc(im.ByVRF, func(x, y VRFImpact) int {
+		if c := cmp.Compare(y.Routes, x.Routes); c != 0 {
+			return c
+		}
+		return cmp.Compare(x.VRF, y.VRF)
+	})
 	if a.prefixes.Len() > top || a.origins.Len() > top || a.vrps.Len() > top {
 		im.ListsTruncated = true
 	}
@@ -515,4 +560,20 @@ func dimOrder(d string) int {
 		return 1
 	}
 	return 2
+}
+
+// vrfUnnamed is the by_vrf label of the instances no configured VRF names
+// (vrf.Unnamed; impact does not import the vrf package).
+const vrfUnnamed = "unnamed"
+
+// vrfName is the VRF name of an instance as res gives it; without res,
+// global for distinguisher 0 and "" for any other.
+func vrfName(res Resolver, router netip.Addr, rd uint64) string {
+	if res != nil {
+		return res.VRFName(router, rd)
+	}
+	if rd == 0 {
+		return "global"
+	}
+	return ""
 }

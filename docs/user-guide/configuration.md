@@ -122,12 +122,26 @@ logging:
 debug:
   pprof:
     listen: ""                      # e.g. "localhost:6060"; empty = disabled (default)
+
+vrfs:                               # optional; see Named VRFs
+  - name: internet-mobile
+    rds: ["65000:100", "65000:1*"]  # RDs or patterns (* and ? after the colon)
+    routers: ["upe-*"]              # optional: address, CIDR or sysName glob
 ```
 
 Before you expose RAVEN beyond the monitoring host, read
 [Deployment Hardening](../deployment/hardening.md).
 
 ## Configuration Options Explained
+
+### VRFs Section
+
+`vrfs` names VRFs by the route distinguisher in the BMP per-peer header.
+Distinguisher 0 is always `global`; an RD no entry names keeps its raw RD
+and counts as `unnamed`. Entries are matched in order. See
+[Named VRFs](vrfs.md) for the syntax, how the GRT/VRF split depends on the
+router (FRR 10.2.5 reports VRF peers as global instance), the `--vrf`
+filters and the `vrf` metric label.
 
 ### BMP Section
 

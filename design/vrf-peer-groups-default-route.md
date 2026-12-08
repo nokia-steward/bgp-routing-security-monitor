@@ -13,16 +13,69 @@ routers with many customer sessions and several Internet VRFs:
 This builds on a read-only survey of the code (Nov 2026). File references
 are relative to `internal/`.
 
+Revised with PR2 (Dec 2026). Where PR2's review changed a decision, this
+document says what was decided: the unnamed label (was `other`), one Scope
+type, `peers` for the peer-group dimension (was `addresses`), `global` as
+distinguisher 0 whatever the peer type, the warning for routers that report
+VRF peers as global instance, and VRF on every output that identifies a
+route.
+
+## Scope
+
+One type says which part of the network something applies to, in
+`internal/scope`:
+
+```go
+type Scope struct {
+	Routers    []RouterPattern // address or CIDR, or a BMP sysName glob
+	VRFs       []string        // configured names, global, unnamed
+	RDs        []RDPattern     // raw RD or a glob after the colon
+	Peers      []netip.Prefix  // peer address or CIDR
+	PeerASNs   []ASNRange      // AS or lo-hi
+	PeerGroups []string
+}
+
+type Subject struct { // one peer instance, as one router reports it
+	Router     netip.Addr
+	RouterName string // BMP sysName, "" until Initiation
+	VRF        string // configured name, global, or "" when unnamed
+	RD         uint64
+	PeerType   uint8
+	Peer       netip.Addr
+	PeerASN    uint32
+	PeerGroup  string
+}
+
+func (s *Scope) Matches(x Subject) bool
+```
+
+Its YAML/API form, `scope.Config`, has the keys `routers`, `vrfs`, `rds`,
+`peers`, `asns` and `peer-groups`. Every dimension given must match; within
+one, any value matches; an empty scope matches everything.
+
+| User | PR |
+|---|---|
+| `vrfs[].routers` | 2 |
+| `routeFilter` (routes, watch, explain): router, peer, vrf, rd | 2 |
+| peers, status, audit, rtr impact filters | 2 |
+| `peer-groups[].match` is a `scope.Config` (a group's own `match` may not use `peer-groups`) | 3 |
+| triggers `vrf`, `peer_group`, `router`, `peer`: each a one-dimension Scope | 4 |
+
+A new user builds a `Subject` and calls `Matches`; it never adds a
+dimension of its own. Loc-RIB routes in PR3 fill `Subject.PeerASN` from the
+path; the type does not change.
+
 ## Decisions
 
 | # | Question | Decision |
 |---|---|---|
-| D1 | How are VRFs named? | A config map from a VRF name to RDs or RD patterns. `global` is reserved for the zero distinguisher. |
+| D1 | How are VRFs named? | A config map from a VRF name to RDs or RD patterns. `global` is reserved for the zero distinguisher, whatever the peer type; `unnamed` is reserved for every RD no entry names. |
 | D2 | What does a route show when ROV is turned off for its peer? | A new state, `NotEvaluated`, with its own posture `not-evaluated`, counted apart from `unverified`. |
 | D3 | Customers that originate the operator's prefixes from a private ASN | Substitute: validate the route as the configured AS, and say so in the reason. |
 | D4 | Default-route rules | Both directions: a default that appears where it must not, and a default that disappears (withdrawn, or the session carrying it went down) where it must be. |
 | D5 | Peer-group precedence | First match in list order, like an ACL. Then `validation.aspa-peers` (kept, deprecated). Then the global defaults. |
 | D6 | Unknown config keys | Startup error, listing the key. A typo must not silently disable a "must fire" rule. |
+| D7 | How are routers, VRFs, peers and peer groups selected? | One scope type, `scope.Scope` (see "Scope"), for route filters, VRF definitions, peer-group `match` and rule conditions. |
 
 ## 1. Named VRFs
 
@@ -40,10 +93,17 @@ vrfs:
 - RD syntax is what `types.FormatRD` prints (`ASN:n`, `IPv4:n`, `ASN4L:n`).
   A pattern is a glob on that text (`*` and `?`). Patterns are validated at
   startup: each must be a well-formed RD with wildcards only in the value part.
-- `global` is reserved and means distinguisher 0 (peer type global, or a
-  Loc-RIB instance with distinguisher 0). It cannot be defined in `vrfs`.
-- First match in list order wins. An RD that matches no entry has no VRF
-  name. It still shows its RD everywhere, and the metric label is `other`.
+- `global` is reserved and means distinguisher 0, whatever the peer type.
+  `RouteKey`, `PeerRef` and `Withdrawal` carry the distinguisher but not the
+  peer type, so the rule needs nothing they lack. It cannot be defined in
+  `vrfs`.
+- `unnamed` is reserved too. First match in list order wins. An RD that
+  matches no entry has no VRF name: it still shows its RD everywhere (the
+  `vrf` field is `""`, the table VRF column shows the RD), and the `vrf`
+  filter value and metric label for it is `unnamed`.
+- VRF names have no `:`, so a name never reads as an RD.
+- A `routers` sysName pattern applies once the router's BMP Initiation has
+  been seen; address and CIDR patterns always apply.
 - RFC 9069 allows a Loc-RIB instance's distinguisher to be a local value
   rather than the RD. The map matches whatever the router sends; the docs
   say so. Loc-RIB `table_name` is shown but not used for naming.
@@ -51,27 +111,61 @@ vrfs:
 ### Resolution
 
 Resolve `(router, distinguisher) -> vrf name` once per peer instance and
-cache it (no hot reload, so the cache never goes stale). Nothing changes
-on the per-route hot path except a map lookup where a filter needs it.
+cache it (`vrf.Resolver`). There is no hot reload; a router's entries are
+dropped when its BMP Initiation arrives, so a sysName that arrives or
+changes after a lookup (routes restored from a snapshot, a renamed router)
+applies from then on. Nothing changes on the per-route hot path except a
+map lookup where a filter, an output or the metrics need it.
+
+### Routers that report VRF peers as global instance
+
+The split depends on the router's per-peer header. FRR 10.2.5 sends the
+VRF's RD only for a VRF's Loc-RIB instance (and only with `rd vpn export`;
+otherwise `0:<kernel vrf id>`), and peer type global with distinguisher 0
+for every BGP peer's Adj-RIB-In, a VRF's included; it also needs one BMP
+session per BGP instance. Such VRF Adj-RIB-In routes count as `global`.
+`raven serve` logs a WARN once per BMP session that sends a VRF Loc-RIB
+(non-zero RD) and global-instance Adj-RIB-In routes with no RD-instance
+peer. A router that sends RD-instance peers is not warned about. The docs
+tell FRR users to monitor VRFs through their Loc-RIB.
+
+RAVEN accepts one BMP session per router source address (a new one
+supersedes the old), so two FRR targets from one address replace each
+other. That limit is tracked apart and out of this design's PRs.
 
 ### API, CLI, output
 
-- `routeFilter` (`api/filter.go`) gains `vrf` (names, comma-separated,
-  including `global`) and `rd` (raw RD). One change covers
-  `/api/v1/routes`, `/api/v1/watch`, `raven routes --vrf/--rd` and
-  `raven watch --vrf/--rd`.
+- `routeFilter` (`api/filter.go`) holds a Scope: `vrf` (names,
+  comma-separated or repeated, including `global` and `unnamed`), `rd` (raw
+  RDs or patterns), `router` (address, CIDR or sysName glob) and `peer`
+  (address or CIDR). One change covers `/api/v1/routes`, `/api/v1/watch`,
+  `/api/v1/routes/explain` and their commands. `/api/v1/peers`,
+  `/api/v1/status` and `/api/v1/audit` take the same parameters (audit:
+  `vrf` and `rd`); `/api/v1/rtr/impact` takes `vrf`, which limits
+  `by_peer`. An unknown VRF name is a 400 listing the known ones.
 - There is no RD index. With `vrf`/`rd` alone, the filter scans; combined
-  with a prefix it uses the prefix index first. Note the cost in the docs.
-- Routes, peers and webhook payloads gain `vrf` (empty when unnamed).
-  Webhooks also gain `peer_type`.
-- `raven status` adds a by-VRF line for configured VRFs.
+  with a prefix it uses the prefix index first. Measured in PR2 on a
+  synthetic 1M-route table: selecting `vrf=global` (600k routes) takes
+  about 0.15 s against 0.03 s for the bare scan, and the whole answer
+  (2.5–4.5 s) is no slower than listing the same routes without the filter,
+  since encoding dominates. Under the 1 s bar, so no index.
+- Every output that identifies a route or peer gains `vrf` (always
+  present; `""` when unnamed, with `peer_distinguisher` giving the RD):
+  routes, watch events, explain's `route`, peers, audit peer rows, rtr
+  impact `by_peer` (which now keys peers by distinguisher too, fixing a
+  merge across VRFs), events (`Event.VRF`) and webhook payloads, which also
+  gain `peer_type`, in PR2. Tables have a VRF column: the name, or the raw
+  RD when unnamed; `raven watch` lines name router and VRF.
+- `raven status` adds a by-VRF section (configured VRFs, `global`,
+  `unnamed`); rtr impact adds `by_vrf`.
 
 ### Metrics
 
 - `raven_routes_total` and `raven_route_table_size` gain a `vrf` label.
-  Values: each configured name, `global`, and `other`, so cardinality is
+  Values: each configured name, `global`, and `unnamed`, so cardinality is
   bounded by configuration (36 series today, times VRFs + 2). Series are
-  pre-created at startup, as today.
+  pre-created at startup, as today. The OTel `raven.peer.routes` gets a
+  `vrf` attribute with the same values.
 - Other metrics are unchanged. `raven_bmp_peer_state` already has the RD.
 - Breaking for dashboards that read raw series. The CHANGELOG says to
   aggregate with `sum without (vrf)`. The lab dashboard gets a VRF variable.
@@ -86,7 +180,7 @@ peer-groups:                       # ordered; first match wins
     match:
       routers: ["upe-*"]           # sysName or address, glob
       vrfs: [global]
-      addresses: ["10.20.0.0/16"]  # address or CIDR, v4 or v6
+      peers: ["10.20.0.0/16"]      # address or CIDR, v4 or v6
       asns: [64512-65534]          # single ASN or range
     rov: true
     aspa: true
@@ -99,8 +193,10 @@ peer-groups:                       # ordered; first match wins
     aspa: false
 ```
 
-- Within `match`, every dimension given must match; within a dimension,
-  any listed value matches. An empty `match` matches every peer (a catch-all).
+- `match` is a `scope.Config` (see "Scope"): every dimension given must
+  match; within a dimension, any listed value matches. An empty `match`
+  matches every peer (a catch-all). `peer-groups` inside a group's own
+  `match` is a startup error.
 - Unset settings fall back to the global `validation.*` values.
 - `validation.aspa-peers` keeps working, checked after `peer-groups`.
   Startup logs a deprecation notice with the equivalent `peer-groups` entry.
@@ -113,8 +209,7 @@ peer-groups:                       # ordered; first match wins
   not on `(PeerAddr, PeerASN)` as `validation/aspa/select.go` does today.
   The same CE address in two VRFs or on two routers must be able to fall
   into different groups.
-- Address matching uses a longest-match prefix lookup per group
-  (parse like `config.ParseAllowedRouters`, unmap v4-in-v6, mask).
+- Peer matching parses like `scope.ParsePeer` (unmap v4-in-v6, mask).
 - Resolve once per peer instance and cache the resulting profile.
 - Loc-RIB routes have no neighbor address. They match on router, VRF and,
   for `asns`, the neighbor AS taken from the path as `SelectASN` does
@@ -168,10 +263,12 @@ peer-groups:                       # ordered; first match wins
   where `0.0.0.0/0` matches every IPv4 route).
 - `event`: `announce` (new_route), `update` (attribute or posture change),
   `withdraw` (route_withdraw), `peer_down`.
-- `vrf`: VRF names, including `global`.
+- `vrf`: VRF names, including `global` and `unnamed`.
 - `peer_group`: peer-group names.
-- `router`: sysName or address, glob.
+- `router`: sysName glob, address or CIDR.
 - `peer`: address or CIDR.
+- Each of these four decodes to a one-dimension `scope.Scope` and matches
+  with `Scope.Matches` on the event's route (its `Event.VRF` from PR2).
 - `compound` gains `operator: not` (one sub-trigger).
 
 ### Peer down
@@ -246,10 +343,10 @@ No cooldown on these: each occurrence alerts.
 | PR | Content | Depends on | Size |
 |---|---|---|---|
 | 1 | Foundations: strict config (D6); event pre-matching and `raven_events_dropped_total`; `NotEvaluated` as the zero value of ROV/ASPA state, without new config yet; `validation.rov: false` no longer skips ASPA | none | M |
-| 2 | Named VRFs: config, resolution, `vrf`/`rd` filters on API and CLI, `vrf` on output, `vrf` metric label, status line | 1 | M |
+| 2 | Named VRFs: Scope type, config, resolution, `vrf`/`rd` filters on API and CLI, `vrf` on every output (routes, watch, explain, peers, audit, rtr impact, events, webhooks with `peer_type`), `vrf` metric label, status line, VRF-split warning | 1 | M |
 | 3 | Peer groups: config, matcher on PeerRef, profiles (rov, aspa, neighbor-role, private-origin-as), `not-evaluated` posture, substitution threaded through Explain/restore/revalidation/what-if, aspa-peers deprecation | 1, 2 | L |
-| 4 | Event conditions: `prefix match`, `event`, `vrf`, `peer_group`, `router`, `peer`, `not`, `peer_down` events, webhook `vrf`/`peer_type` | 2, 3 | M |
-| 5 | Docs (user guide for VRFs and peer groups, rule cookbook), example config, Grafana VRF variable, a lab scenario that leaks a default into the global table | 1-4 | S |
+| 4 | Event conditions: `prefix match`, `event`, `vrf`, `peer_group`, `router`, `peer`, `not`, `peer_down` events | 2, 3 | M |
+| 5 | Docs (peer groups, rule cookbook; the VRF guide came with PR2), example config, Grafana VRF variable, a lab scenario that leaks a default into the global table (on a lab VRF node added in its own PR before this one) | 1-4 | S |
 
 Each PR keeps `make check` green and adds tests for what it introduces.
 Release as v0.6.0 when all five are merged.

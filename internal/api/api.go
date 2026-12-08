@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
-	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -22,8 +21,10 @@ import (
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/metrics"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/routetable"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/rtr/store"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/scope"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/validation/rov"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/vrf"
 )
 
 // RouteResponse is a single route in API output.
@@ -31,8 +32,12 @@ type RouteResponse struct {
 	Prefix string `json:"prefix"`
 	// Router is the monitored router (its BMP session's source address);
 	// RouterName its Initiation sysName, when known.
-	Router            string `json:"router"`
-	RouterName        string `json:"router_name,omitempty"`
+	Router     string `json:"router"`
+	RouterName string `json:"router_name,omitempty"`
+	// VRF is the peer instance's VRF: a configured vrfs name, global for
+	// distinguisher 0, or "" when no configured VRF names its RD, which
+	// PeerDistinguisher then still gives.
+	VRF               string `json:"vrf"`
 	PeerDistinguisher string `json:"peer_distinguisher,omitempty"` // the peer's VRF RD; omitted for global peers
 	// PeerType is the BMP peer type: global, rd, local or loc-rib. A
 	// loc-rib route is the router's selected best path; its peer is the
@@ -136,8 +141,10 @@ type FailingHopResponse struct {
 // PeerResponse is a BMP peer in API output: one peer on one router, in one
 // instance.
 type PeerResponse struct {
-	Router            string `json:"router"`
-	RouterName        string `json:"router_name,omitempty"`
+	Router     string `json:"router"`
+	RouterName string `json:"router_name,omitempty"`
+	// VRF is as in RouteResponse.
+	VRF               string `json:"vrf"`
 	PeerDistinguisher string `json:"peer_distinguisher,omitempty"`
 	// PeerType is the BMP peer type: global, rd, local or loc-rib. A
 	// loc-rib peer is the router's Loc-RIB instance (RFC 9069), with the
@@ -192,6 +199,10 @@ type RouteTableStatusResponse struct {
 	DefaultView []string          `json:"default_view"`
 	ByPosture   map[string]uint64 `json:"by_posture"`
 	ByRIB       map[string]uint64 `json:"by_rib"`
+	// ByVRF counts the default view's routes per VRF: every configured
+	// name, global and unnamed (the RDs no configured VRF names), each
+	// present, 0 included.
+	ByVRF map[string]uint64 `json:"by_vrf"`
 }
 
 // WatchEvent is a streaming event for raven watch.
@@ -214,7 +225,9 @@ type Server struct {
 	// explainer serves /api/v1/routes/explain; nil answers 501.
 	explainer RouteExplainer
 	// impact serves /api/v1/rtr/impact; nil answers 501.
-	impact    ImpactSource
+	impact ImpactSource
+	// vrfs names peer instances' VRFs; nil when no VRFs are configured.
+	vrfs      *vrf.Resolver
 	log       *slog.Logger
 	version   string
 	startTime time.Time
@@ -351,9 +364,22 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	return nil
 }
 
+// SetVRFResolver sets what names peer instances' VRFs, for the vrf filter
+// and the vrf field. raven serve passes the one built from its vrfs config.
+func (s *Server) SetVRFResolver(r *vrf.Resolver) { s.vrfs = r }
+
+// filterEnv is what the route and peer filters need to match a scope.
+func (s *Server) filterEnv() filterEnv {
+	e := filterEnv{vrfs: s.vrfs}
+	if s.routers != nil {
+		e.routerName = s.routers.RouterName
+	}
+	return e
+}
+
 func (s *Server) handleRoutes(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	f, err := parseRouteFilter(q, s.routersNamed)
+	f, err := parseRouteFilter(q, s.filterEnv())
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -415,31 +441,40 @@ func (s *Server) failRoutes(w http.ResponseWriter, sw *streamWriter, n int, err 
 }
 
 func (s *Server) handlePeers(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, s.peerResponses(parseRouter(r.URL.Query(), s.routersNamed)))
+	sc, err := parseScope(r.URL.Query(), s.vrfs)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, s.peerResponses(sc))
 }
 
-// peerResponses lists the BMP peers, each with the number of its routes the
-// route table holds now: counted per router, per instance, per address.
-// byRouter limits them to the peers on routers.
-func (s *Server) peerResponses(byRouter bool, routers []netip.Addr) []PeerResponse {
+// peerResponses lists the BMP peers in sc (parseScope), each with the number
+// of its routes the route table holds now: counted per router, per
+// instance, per address.
+func (s *Server) peerResponses(sc scope.Scope) []PeerResponse {
 	var peers []bmp.Peer
 	if s.bmpPeers != nil {
 		peers = s.bmpPeers.GetPeers()
 	}
 	counts := s.table.PeerRouteCounts()
+	env := s.filterEnv()
 	resp := make([]PeerResponse, 0, len(peers))
 	for _, p := range peers {
-		if byRouter && !slices.Contains(routers, p.Router.Unmap()) {
+		ref := types.NewPeerRef(p.Router, p.Distinguisher, p.Addr)
+		x := env.peerSubject(ref, p.PeerType, p.ASN)
+		if !sc.Matches(x) {
 			continue
 		}
 		var malformedSince string
 		if p.MalformedInput {
 			malformedSince = p.MalformedAt.Format(time.RFC3339)
 		}
-		c := counts[types.NewPeerRef(p.Router, p.Distinguisher, p.Addr)]
+		c := counts[ref]
 		resp = append(resp, PeerResponse{
 			Router:            p.Router.String(),
-			RouterName:        s.routerName(p.Router),
+			RouterName:        x.RouterName,
+			VRF:               x.VRF,
 			PeerDistinguisher: FormatRD(p.Distinguisher),
 			PeerType:          types.PeerTypeName(p.PeerType),
 			TableName:         p.TableName,
@@ -462,7 +497,6 @@ func (s *Server) peerResponses(byRouter bool, routers []netip.Addr) []PeerRespon
 // routerDirectory maps monitored routers to their BMP Initiation sysNames.
 type routerDirectory interface {
 	RouterName(router netip.Addr) string
-	RoutersNamed(name string) []netip.Addr
 }
 
 // routerName returns a router's BMP Initiation sysName, or "" if unknown.
@@ -471,14 +505,6 @@ func (s *Server) routerName(router netip.Addr) string {
 		return ""
 	}
 	return s.routers.RouterName(router)
-}
-
-// routersNamed returns the routers whose sysName is name.
-func (s *Server) routersNamed(name string) []netip.Addr {
-	if s.routers == nil {
-		return nil
-	}
-	return s.routers.RoutersNamed(name)
 }
 
 // defaultViewCount adds up the counts of the default view's RIBs.
@@ -527,9 +553,15 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		DefaultView: types.DefaultView.Names(),
 		ByPosture:   byPosture,
 		ByRIB:       ribCounts(byRIB),
+		ByVRF:       s.vrfCounts(),
 	}
 
-	resp.BMP = s.peerResponses(parseRouter(r.URL.Query(), s.routersNamed))
+	sc, err := parseScope(r.URL.Query(), s.vrfs)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	resp.BMP = s.peerResponses(sc)
 
 	writeJSON(w, resp)
 }
@@ -556,7 +588,7 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	f, err := parseRouteFilter(r.URL.Query(), s.routersNamed)
+	f, err := parseRouteFilter(r.URL.Query(), s.filterEnv())
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -721,6 +753,7 @@ func routeToResponse(r *types.Route, routerName string) RouteResponse {
 // rov_deciding_vrp) looked up in the VRP store now.
 func (s *Server) routeResponse(r *types.Route, routerName string) RouteResponse {
 	rr := routeToResponse(r, routerName)
+	rr.VRF = s.vrfs.Of(r)
 	if s.rov != nil {
 		if e, ok := s.rov.ExplainROV(r); ok {
 			addVRPTrace(&rr, e)
@@ -822,4 +855,18 @@ func httpError(w http.ResponseWriter, err error, code int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(map[string]string{"error": err.Error()}) //nolint:errcheck
+}
+
+// vrfCounts counts the default view's routes per VRF label (vrf.Label):
+// every configured VRF, global and unnamed, each present. It reads the
+// table's per-peer counts, not its routes.
+func (s *Server) vrfCounts() map[string]uint64 {
+	out := make(map[string]uint64)
+	for _, l := range s.vrfs.Labels() {
+		out[l] = 0
+	}
+	for p, c := range s.table.PeerRouteCounts() {
+		out[vrf.Label(s.vrfs.OfPeer(p))] += defaultViewCount(c)
+	}
+	return out
 }

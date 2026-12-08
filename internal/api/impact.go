@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/impact"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/scope"
 )
 
 // ImpactSource is what /api/v1/rtr/impact reads: the RTR update impact
@@ -24,7 +25,8 @@ func (s *Server) SetImpactHistory(h ImpactSource) { s.impact = h }
 // raven serve keeps, newest first (package impact). Query parameters, all
 // optional: cache (a cache_id), session and serial (the update's session_id
 // and serial_to), since (a duration back from now, such as 1h, or an
-// RFC 3339 time), min_routes (routes changed, at least) and limit.
+// RFC 3339 time), min_routes (routes changed, at least), limit, and vrf
+// (VRF names: each record's by_peer lists only those VRFs' peers).
 func (s *Server) handleImpact(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -39,7 +41,18 @@ func (s *Server) handleImpact(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	writeJSON(w, impact.Response{SchemaVersion: impact.SchemaVersion, History: s.impact.Status(), Updates: s.impact.List(f)})
+	// vrf (comma-separated or repeated: configured names, global, unnamed)
+	// limits each record's by_peer to those VRFs' peers.
+	vrfs := listParam(r.URL.Query(), "vrf")
+	if err := checkVRFs(scope.Scope{VRFs: vrfs}, s.vrfs); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	updates := s.impact.List(f)
+	for i := range updates {
+		updates[i].Impact = updates[i].Impact.ForVRFs(vrfs)
+	}
+	writeJSON(w, impact.Response{SchemaVersion: impact.SchemaVersion, History: s.impact.Status(), Updates: updates})
 }
 
 // parseImpactFilter reads /api/v1/rtr/impact's query parameters.

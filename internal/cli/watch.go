@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/api"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/scope"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/server"
 )
 
@@ -73,6 +74,7 @@ treated as ended. A daemon too old to send heartbeats is not timed out.`,
 			if v, _ := cmd.Flags().GetString("rib"); v != "" {
 				params.Set("rib", v)
 			}
+			params = scopeParams(cmd, params)
 			once, _ := cmd.Flags().GetBool("once")
 			hb, _ := cmd.Flags().GetDuration("heartbeat")
 			if hb < 0 {
@@ -98,11 +100,12 @@ treated as ended. A daemon too old to send heartbeats is not timed out.`,
 	}
 	cmd.Flags().String("prefix", "", "filter by prefix")
 	cmd.Flags().Uint32("origin-asn", 0, "filter by origin ASN")
-	cmd.Flags().String("peer", "", "filter by peer")
+	cmd.Flags().String("peer", "", "filter by peer address or CIDR")
 	cmd.Flags().String("posture", "", "filter by posture")
 	cmd.Flags().String("afi", "", afiFlagHelp)
-	cmd.Flags().String("router", "", "filter by monitored router: its address or BMP sysName")
+	cmd.Flags().String("router", "", "filter by monitored router: "+routerFlagText)
 	cmd.Flags().String("rib", "", ribFlagHelp)
+	addScopeFlags(cmd)
 	cmd.Flags().Bool("once", false, "exit non-zero when the stream ends or fails, instead of reconnecting")
 	cmd.Flags().Duration("heartbeat", 15*time.Second,
 		"ask the daemon for a heartbeat at this interval (5s..5m); a stream silent for 3 intervals is presumed dead; 0 turns it off")
@@ -336,23 +339,30 @@ func (b *backoff) reset() { b.cur = 0 }
 
 // watchRoute is the part of a watch event's route that raven watch shows.
 type watchRoute struct {
-	Prefix         string   `json:"prefix"`
-	PeerAddr       string   `json:"peer"`
-	PeerType       string   `json:"peer_type"`
-	RIB            string   `json:"rib"`
-	OriginASN      uint32   `json:"origin_asn"`
-	ASPath         []uint32 `json:"as_path"`
-	ROV            string   `json:"rov"`
-	ASPA           string   `json:"aspa"`
-	ASPAFailingHop *struct {
+	Prefix            string   `json:"prefix"`
+	Router            string   `json:"router"`
+	RouterName        string   `json:"router_name"`
+	VRF               string   `json:"vrf"`
+	PeerDistinguisher string   `json:"peer_distinguisher"`
+	PeerAddr          string   `json:"peer"`
+	PeerType          string   `json:"peer_type"`
+	RIB               string   `json:"rib"`
+	OriginASN         uint32   `json:"origin_asn"`
+	ASPath            []uint32 `json:"as_path"`
+	ROV               string   `json:"rov"`
+	ASPA              string   `json:"aspa"`
+	ASPAFailingHop    *struct {
 		CustomerASN uint32 `json:"customer_asn"`
 		ProviderASN uint32 `json:"provider_asn"`
 	} `json:"aspa_failing_hop"`
 	Posture string `json:"posture"`
 }
 
-// line is r as one raven watch line. An ASPA Invalid shows its failing hop
-// as hop(C→P): C's ASPA does not list P.
+// line is r as one raven watch line: the route, then where it was seen
+// (router: its sysName or address; vrf: its VRF name, or its raw RD when no
+// configured VRF names it). An ASPA Invalid shows its failing hop as
+// hop(C→P): C's ASPA does not list P. A daemon that sends no router field
+// gets neither router nor vrf.
 func (r watchRoute) line() string {
 	origin := fmt.Sprintf("AS%d", r.OriginASN)
 	if r.OriginASN == 0 {
@@ -366,10 +376,14 @@ func (r watchRoute) line() string {
 	if r.PeerType == "loc-rib" {
 		via = "loc-rib"
 	}
+	where := ""
+	if r.Router != "" {
+		where = fmt.Sprintf(" router:%s vrf:%s", routerLabel(r.Router, r.RouterName), scope.DisplayVRF(r.VRF, r.PeerDistinguisher))
+	}
 	rib := ""
 	if r.RIB != "" {
 		rib = " rib:" + r.RIB
 	}
-	return fmt.Sprintf("[%s] %s via %s%s origin:%s AS_PATH:%v rov:%s %s posture:%s",
-		r.Posture, r.Prefix, via, rib, origin, r.ASPath, r.ROV, aspa, r.Posture)
+	return fmt.Sprintf("[%s] %s via %s%s%s origin:%s AS_PATH:%v rov:%s %s posture:%s",
+		r.Posture, r.Prefix, via, where, rib, origin, r.ASPath, r.ROV, aspa, r.Posture)
 }
