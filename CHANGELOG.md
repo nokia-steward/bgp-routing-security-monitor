@@ -18,8 +18,8 @@ the entries below.
   `/api/v1/watch`, `raven routes --format json`, `raven watch` output,
   webhook payloads and snapshots that only expect the earlier values must
   accept it (see Changed).
-- New alert RavenEventsDropped in `deploy/prometheus/raven-alerts.yml`;
-  reload the rules.
+- New alerts RavenEventsDropped and RavenRTRDivergenceFilesNotWritten in
+  `deploy/prometheus/raven-alerts.yml`; reload the rules.
 - `raven rtr monitor` NDJSON gains fields within `schema_version` 1: `sync`
   records carry `session_id` and `update_id`, and `anomaly`, `stale`,
   `stale_resolved` and `data_regressed` records carry `update_id`. Consumers
@@ -109,6 +109,17 @@ the entries below.
   an RTR session up, and a file that cannot be written is a warning. The
   `divergence` record gains `items_file`, the file's name: additive to
   NDJSON schema version 1.
+- `raven rtr monitor --divergence-keep <duration>` removes the
+  `--divergence-dir` files last modified longer ago than that, at startup
+  and then every tenth of the duration (at least a minute and at most an
+  hour apart); off by default. At startup the monitor also removes the
+  temporary files that a run stopped mid-write left there. It removes only
+  regular files with its own names, so each monitor needs a directory of
+  its own. With `--prometheus`,
+  `raven_rtr_divergence_files_total{cache,reason,result}` counts each list
+  as `written`, `failed` or `dropped`, exported at 0 from startup, and the
+  RavenRTRDivergenceFilesNotWritten alert (warning) fires when one is not
+  written, with promtool tests and an entry in `deploy/README.md`.
 - `raven rtr dump` writes the VRPs and ASPAs that an RTR cache serves at its first complete sync as JSON, in the layout of Routinator's `json` output, sorted and without duplicates, so that two caches compare with a plain diff. The metadata has the cache, the session ID, the serial, the RTR version, the time and the `data_fingerprint` of the monitor's telemetry; below RTR version 2 the `aspas` list is left out and the metadata says that ASPAs were unavailable.
 
 ### Changed

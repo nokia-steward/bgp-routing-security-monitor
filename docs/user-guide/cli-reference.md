@@ -1541,6 +1541,7 @@ the compatibility policy. Build parsers against that page.
 | `--compare-settle` | `0` (automatic) | With several caches: how long a difference between them must last before it is reported. Automatic: twice the slowest cache's median refresh interval, at least `10m`, and `30m` until every cache's interval is known |
 | `--divergence-dir` | — | With several caches: directory (created if absent) where the list of a cache's differences (at most `--divergence-max-items`) is written, one JSON file a list: when a divergence episode opens, when a cache returns to earlier data (`data_regressed`), and for every compared cache on SIGUSR1. Empty writes no files |
 | `--divergence-max-items` | `100000` | With `--divergence-dir`: the most differences a file lists, taken from each kind in turn; its counts are of all of them. 0: no cap |
+| `--divergence-keep` | `0` | With `--divergence-dir`: remove the files last modified longer ago than this (e.g. `168h` for a week), at startup and then every tenth of it, at least `1m` and at most `1h` apart. 0: keep them all |
 | `--log-file` | `rtr-telemetry.ndjson` | Path to the NDJSON telemetry output file (created if absent, appended if present) |
 | `--transport` | `tcp` | RTR transport: `tcp` or `tls` |
 | `--rtr-version` | `auto` | RTR protocol version. `auto` starts at 2 and falls back one version at a time (2, 1, 0) when the cache rejects one with Error Report code 4 or closes the connection before answering; `0`, `1` or `2` pins the session to that version, with no fallback and no re-probe |
@@ -1634,7 +1635,10 @@ from a problem at one validator (stuck, behind, misconfigured):
   and for every compared cache each time the monitor gets SIGUSR1
   (`kill -USR1 <pid>`), which is how to list the items that began to differ
   later in an episode. The NDJSON stream stays one short line a record
-  whatever the size of the incident. See
+  whatever the size of the incident. At startup the monitor removes the
+  temporary files a run stopped mid-write left there, and with
+  `--divergence-keep` it removes the files older than that; give each
+  monitor a directory of its own. See
   [Divergence files](../reference/telemetry-ndjson.md#divergence-files).
 - The same large change (one that trips the anomaly detector) at every
   cache within the settle window is one `upstream_change` record, alongside
@@ -1655,7 +1659,9 @@ from a problem at one validator (stuck, behind, misconfigured):
   number of items each cache persistently disagrees on, and
   `raven_rtr_compared{cache}` is 1 while the cache is in the comparison.
   The item counts keep their last values while a cache is out of it; see
-  [Observability](observability.md) for an alert that joins the two.
+  [Observability](observability.md) for an alert that joins the two. With
+  `--divergence-dir`, `raven_rtr_divergence_files_total{cache,reason,result}`
+  counts the lists written, failed and dropped.
 
 The details are in
 [Telemetry NDJSON → Comparing caches](../reference/telemetry-ndjson.md#comparing-caches).

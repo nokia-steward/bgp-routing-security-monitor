@@ -506,3 +506,71 @@ tests:
       - eval_time: 20m
         alertname: RavenEventsDropped
         exp_alerts: []
+
+  # ---------------------------------------- RavenRTRDivergenceFilesNotWritten
+  # raven rtr monitor with several caches and --divergence-dir. No job
+  # selector: the counter is RAVEN's own.
+  - name: RavenRTRDivergenceFilesNotWritten fires when a list is not written
+    interval: 1m
+    input_series:
+      - series: 'raven_rtr_divergence_files_total{job="raven-rtr", instance="localhost:9595", cache="rtr.example.net:3323", reason="divergence", result="failed"}'
+        values: '0x5 1x20'
+      - series: 'raven_rtr_divergence_files_total{job="raven-rtr", instance="localhost:9595", cache="rtr.example.net:3323", reason="data_regressed", result="dropped"}'
+        values: '0x10 1x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RavenRTRDivergenceFilesNotWritten
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RavenRTRDivergenceFilesNotWritten
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: raven-rtr
+              instance: localhost:9595
+              cache: rtr.example.net:3323
+              reason: divergence
+              result: failed
+            exp_annotations:
+              summary: "raven rtr monitor localhost:9595 did not write a list of the differences of RTR cache rtr.example.net:3323"
+              description: "raven rtr monitor localhost:9595 did not write a list of the differences of cache rtr.example.net:3323 in the last 10 minutes (reason divergence, result failed). failed: the file could not be written, usually a full disk or a --divergence-dir that is gone or not writable; dropped: 16 lists were already waiting to be written. Check the monitor's log and the space left where --divergence-dir is."
+      - eval_time: 13m
+        alertname: RavenRTRDivergenceFilesNotWritten
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: raven-rtr
+              instance: localhost:9595
+              cache: rtr.example.net:3323
+              reason: divergence
+              result: failed
+            exp_annotations:
+              summary: "raven rtr monitor localhost:9595 did not write a list of the differences of RTR cache rtr.example.net:3323"
+              description: "raven rtr monitor localhost:9595 did not write a list of the differences of cache rtr.example.net:3323 in the last 10 minutes (reason divergence, result failed). failed: the file could not be written, usually a full disk or a --divergence-dir that is gone or not writable; dropped: 16 lists were already waiting to be written. Check the monitor's log and the space left where --divergence-dir is."
+          - exp_labels:
+              severity: warning
+              job: raven-rtr
+              instance: localhost:9595
+              cache: rtr.example.net:3323
+              reason: data_regressed
+              result: dropped
+            exp_annotations:
+              summary: "raven rtr monitor localhost:9595 did not write a list of the differences of RTR cache rtr.example.net:3323"
+              description: "raven rtr monitor localhost:9595 did not write a list of the differences of cache rtr.example.net:3323 in the last 10 minutes (reason data_regressed, result dropped). failed: the file could not be written, usually a full disk or a --divergence-dir that is gone or not writable; dropped: 16 lists were already waiting to be written. Check the monitor's log and the space left where --divergence-dir is."
+
+  - name: RavenRTRDivergenceFilesNotWritten does not fire for written lists, a flat counter or old failures
+    interval: 1m
+    input_series:
+      # Lists written: the counter rises, but result is written.
+      - series: 'raven_rtr_divergence_files_total{job="raven-rtr", instance="localhost:9595", cache="rtr.example.net:3323", reason="signal", result="written"}'
+        values: '0+1x30'
+      # Never failed: the series the monitor pre-creates at 0.
+      - series: 'raven_rtr_divergence_files_total{job="raven-rtr", instance="localhost:9595", cache="rtr.example.net:3323", reason="signal", result="failed"}'
+        values: '0x30'
+      # A failure at t=6m only; by 20m it is outside the 10m window.
+      - series: 'raven_rtr_divergence_files_total{job="raven-rtr", instance="localhost:9596", cache="rtr.example.net:3323", reason="divergence", result="failed"}'
+        values: '0x5 1x25'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RavenRTRDivergenceFilesNotWritten
+        exp_alerts: []
