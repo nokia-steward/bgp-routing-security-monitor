@@ -387,6 +387,20 @@ func TestExplainROVOff(t *testing.T) {
 	}
 }
 
+// ROV off with no leak: posture not-evaluated, row 8, with no ROV
+// substitution (ROV is not read as NotFound).
+func TestExplainROVOffNotEvaluated(t *testing.T) {
+	f := newFixture(t, "upstream", nil)
+	f.engine.SetROVEnabled(false)
+	e := f.explain(t, frrRoute("192.0.2.0/24", 65001, 65000, 64511)) // no ASPA for 64511: Unknown
+	if e.Posture.Posture != string(types.PostureNotEvaluated) || e.Posture.Row != 8 || len(e.Posture.Substitutions) != 0 {
+		t.Errorf("posture %+v, want not-evaluated, row 8, no substitutions", e.Posture)
+	}
+	if !strings.Contains(e.Posture.Rule, "row 8") {
+		t.Errorf("rule %q, want row 8", e.Posture.Rule)
+	}
+}
+
 // A stored annotation older than the stores (revalidation pending) is shown.
 func TestExplainStoredDiffers(t *testing.T) {
 	f := newFixture(t, "upstream", nil)

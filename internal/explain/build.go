@@ -178,6 +178,7 @@ var originSourceNames = map[types.OriginSource]string{
 	types.OriginLocalConfedID: "local_confed_id",
 	types.OriginConfedID:      "confed_id",
 	types.OriginConfedMember:  "confed_member",
+	types.OriginSubstituted:   "substituted",
 }
 
 func rovVerdict(s types.ROVState) Verdict {
@@ -201,10 +202,19 @@ func (x *builder) rovCheck() Check {
 		return c
 	}
 	origin, src := x.route.OriginAS()
+	raw := origin
+	if res.ValidatedOrigin != 0 {
+		// A private origin validated as the peer group's
+		// private-origin-as: VRPs are matched against that.
+		origin, src = res.ValidatedOrigin, types.OriginSubstituted
+	}
 	bits := x.route.Prefix.Bits()
 	known := src != types.OriginNone && origin != 0
-	d := &ROVDetail{OriginASN: origin, OriginSource: originSourceNames[src], PrefixLength: bits,
+	d := &ROVDetail{OriginASN: raw, OriginSource: originSourceNames[src], PrefixLength: bits,
 		CoveringCount: len(x.tr.Covering), Covering: []VRPOutcome{}}
+	if src == types.OriginSubstituted {
+		d.ValidatedOriginASN = origin
+	}
 	ex := x.tr.ROVExplanation
 	p := x.newProvenance()
 	decidingSeen := false
@@ -578,9 +588,12 @@ func posture(d types.PostureDerivation) PostureDerivation {
 	if d.ASPASubstituted {
 		p.Substitutions = append(p.Substitutions, Substitution{Check: KindASPA, State: stateNotEvaluated, CountedAs: d.ASPA.String()})
 	}
-	if d.Row == 1 {
+	switch d.Row {
+	case 1:
 		p.Rule = fmt.Sprintf("row 1: ROV Invalid x any ASPA -> %s", d.Posture)
-	} else {
+	case 8:
+		p.Rule = fmt.Sprintf("row 8: ROV NotEvaluated x ASPA %s (not Invalid) -> %s", d.ASPA, d.Posture)
+	default:
 		p.Rule = fmt.Sprintf("row %d: ROV %s x ASPA %s -> %s", d.Row, d.ROV, d.ASPA, d.Posture)
 	}
 	return p

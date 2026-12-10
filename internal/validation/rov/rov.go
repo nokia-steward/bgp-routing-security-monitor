@@ -2,6 +2,7 @@ package rov
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/rtr/store"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
@@ -41,14 +42,42 @@ func (a *Annotator) Validate(route *types.Route) types.ROVResult {
 	return ValidateCovering(route, a.vrpStore.FindCovering(route.Prefix))
 }
 
+// Substitution validates a route whose origin, taken from its AS_PATH, is
+// a private AS (types.IsPrivateASN) as originated by AS instead: a peer
+// group's private-origin-as, for customers that originate the operator's
+// prefixes from a private AS. Group names the peer group for the Reason.
+// The zero Substitution changes nothing.
+type Substitution struct {
+	AS    uint32
+	Group string
+}
+
+// ValidateAs is Validate with sub applied.
+func (a *Annotator) ValidateAs(route *types.Route, sub Substitution) types.ROVResult {
+	return ValidateCoveringAs(route, a.vrpStore.FindCovering(route.Prefix), sub)
+}
+
+// ExplainAs is Explain with sub applied.
+func (a *Annotator) ExplainAs(route *types.Route, sub Substitution) Explanation {
+	return ExplainCoveringAs(route, a.vrpStore.FindCovering(route.Prefix), sub)
+}
+
 // ValidateCovering is Validate against covering, the VRPs covering the
 // route's prefix as one published index gives them (FindCovering or
 // FindCoveringOwners). Explain uses it to validate and attribute from the
 // same index.
 func ValidateCovering(route *types.Route, covering []types.VRP) types.ROVResult {
-	c := classifyCovering(route, covering)
+	return ValidateCoveringAs(route, covering, Substitution{})
+}
+
+// ValidateCoveringAs is ValidateCovering with sub applied.
+func ValidateCoveringAs(route *types.Route, covering []types.VRP, sub Substitution) types.ROVResult {
+	c := classifyCovering(route, covering, sub)
 	res := types.ROVResult{State: c.v.state, Code: c.v.code, MatchedVRPs: c.covering}
-	note := localOriginNotes[c.src]
+	note := c.note()
+	if c.src == types.OriginSubstituted {
+		res.ValidatedOrigin = c.origin
+	}
 	switch c.v.code {
 	case types.ROVReasonInvalidASSet:
 		res.Reason = noneOriginInvalidReason
@@ -61,6 +90,8 @@ func ValidateCovering(route *types.Route, covering []types.VRP) types.ROVResult 
 			res.Reason = "no origin ASN in AS_PATH"
 		case c.origin == 0:
 			res.Reason = localASUnknownReason
+		case c.src == types.OriginSubstituted:
+			res.Reason = "no covering VRPs found; " + note
 		case note != "":
 			res.Reason = localOriginNotFoundReasons[c.src]
 		default:
@@ -100,7 +131,13 @@ func (a *Annotator) Explain(route *types.Route) Explanation {
 
 // ExplainCovering is Explain against covering (see ValidateCovering).
 func ExplainCovering(route *types.Route, covering []types.VRP) Explanation {
-	c := classifyCovering(route, covering)
+	return ExplainCoveringAs(route, covering, Substitution{})
+}
+
+// ExplainCoveringAs is ExplainCovering with sub applied: VRPs are matched
+// against the substituted origin.
+func ExplainCoveringAs(route *types.Route, covering []types.VRP, sub Substitution) Explanation {
+	c := classifyCovering(route, covering, sub)
 	e := Explanation{Code: c.v.code}
 	if c.v.vrp >= 0 {
 		e.Deciding, e.HasDeciding = c.covering[c.v.vrp], true
@@ -121,19 +158,49 @@ func ExplainCovering(route *types.Route, covering []types.VRP) Explanation {
 }
 
 // classified is a route's origin, its covering VRPs and their verdict.
+// With a substitution, origin is the AS validated as and raw the private
+// origin from the path.
 type classified struct {
 	v        verdict
 	origin   uint32
 	src      types.OriginSource
+	raw      uint32
+	group    string
 	covering []types.VRP
+}
+
+// note is the Reason's closing note: where an origin that is not simply
+// the last AS of the path came from. "" for none.
+func (c *classified) note() string {
+	if c.src == types.OriginSubstituted {
+		var b strings.Builder
+		b.WriteString("origin AS")
+		b.WriteString(strconv.FormatUint(uint64(c.raw), 10))
+		b.WriteString(" is private; validated as AS")
+		b.WriteString(strconv.FormatUint(uint64(c.origin), 10))
+		b.WriteString(" per peer group ")
+		b.WriteString(c.group)
+		return b.String()
+	}
+	if int(c.src) < len(localOriginNotes) {
+		return localOriginNotes[c.src]
+	}
+	return ""
 }
 
 // classifyCovering works out route's verdict against covering, its covering
 // VRPs from the published VRP set. The list is the store's, shared; it is
 // looked up even for a route whose origin is not known, for Explain.
-func classifyCovering(route *types.Route, covering []types.VRP) classified {
+//
+// sub replaces a private origin from the path; an origin the router
+// supplies (empty path, confederation) or NONE is never replaced.
+func classifyCovering(route *types.Route, covering []types.VRP, sub Substitution) classified {
 	origin, src := route.OriginAS()
 	c := classified{origin: origin, src: src, covering: covering}
+	if sub.AS != 0 && src == types.OriginFromPath && types.IsPrivateASN(origin) {
+		c.raw, c.origin, c.src, c.group = origin, sub.AS, types.OriginSubstituted, sub.Group
+		origin = sub.AS
+	}
 	switch {
 	case len(c.covering) == 0 || (origin == 0 && src != types.OriginNone):
 		c.v = verdict{types.ROVNotFound, types.ROVReasonNotFound, -1}

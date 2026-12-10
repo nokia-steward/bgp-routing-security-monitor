@@ -369,7 +369,8 @@ func parsePostures(ss []string) ([]types.SecurityPosture, error) {
 			types.PosturePathSuspect,
 			types.PosturePathOnly,
 			types.PostureUnverified,
-			types.PostureOriginInvalid:
+			types.PostureOriginInvalid,
+			types.PostureNotEvaluated:
 			postures = append(postures, types.SecurityPosture(s))
 		default:
 			return nil, fmt.Errorf("unknown posture %q", s)

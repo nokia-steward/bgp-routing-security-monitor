@@ -31,26 +31,26 @@ func TestSelector_Precedence(t *testing.T) {
 			// The address entry wins over the ASN entry for the same peer.
 			name: "address beats asn",
 			addr: addrA, asn: 64500,
-			want: Selection{types.ASPAUpstream, types.ASPASourceConfigAddress, true, "customer"},
+			want: Selection{types.ASPAUpstream, types.ASPASourceConfigAddress, true, "customer", ""},
 		},
 		{
 			// Another session of AS64500 without its own address entry gets
 			// the ASN-mapped role.
 			name: "asn entry for other session",
 			addr: addrB, asn: 64500,
-			want: Selection{types.ASPADownstream, types.ASPASourceConfigASN, true, "provider"},
+			want: Selection{types.ASPADownstream, types.ASPASourceConfigASN, true, "provider", ""},
 		},
 		{
 			name: "unmapped peer uses default",
 			addr: addrB, asn: 64999,
-			want: Selection{types.ASPAUpstream, types.ASPASourceDefault, false, ""},
+			want: Selection{types.ASPAUpstream, types.ASPASourceDefault, false, "", ""},
 		},
 		{
 			// IPv4-mapped config address matches BMP's 4-byte IPv4 address;
 			// rs never gets the neighbor-AS check.
 			name: "mapped address, rs role",
 			addr: netip.MustParseAddr("192.0.2.3"), asn: 64999,
-			want: Selection{types.ASPAUpstream, types.ASPASourceConfigAddress, false, "rs"},
+			want: Selection{types.ASPAUpstream, types.ASPASourceConfigAddress, false, "rs", ""},
 		},
 	}
 	for _, tt := range tests {
@@ -64,11 +64,11 @@ func TestSelector_Precedence(t *testing.T) {
 
 func TestSelector_RolesAndDefaults(t *testing.T) {
 	for role, want := range map[string]Selection{
-		"provider":  {types.ASPADownstream, types.ASPASourceConfigASN, true, "provider"},
-		"customer":  {types.ASPAUpstream, types.ASPASourceConfigASN, true, "customer"},
-		"peer":      {types.ASPAUpstream, types.ASPASourceConfigASN, true, "peer"},
-		"rs":        {types.ASPAUpstream, types.ASPASourceConfigASN, false, "rs"},
-		"rs-client": {types.ASPAUpstream, types.ASPASourceConfigASN, true, "rs-client"},
+		"provider":  {types.ASPADownstream, types.ASPASourceConfigASN, true, "provider", ""},
+		"customer":  {types.ASPAUpstream, types.ASPASourceConfigASN, true, "customer", ""},
+		"peer":      {types.ASPAUpstream, types.ASPASourceConfigASN, true, "peer", ""},
+		"rs":        {types.ASPAUpstream, types.ASPASourceConfigASN, false, "rs", ""},
+		"rs-client": {types.ASPAUpstream, types.ASPASourceConfigASN, true, "rs-client", ""},
 	} {
 		got := NewSelector("upstream", []config.ASPAPeer{{ASN: 1, NeighborRole: role}}).Select(addrA, 1)
 		if got != want {
@@ -179,5 +179,61 @@ func TestValidateSelection(t *testing.T) {
 				t.Fatalf("reason = %q, want neighbor-AS failure %v", got.Reason, tt.wantReason)
 			}
 		})
+	}
+}
+
+// Precedence (#153): a peer group's neighbor-role beats aspa-peers entries
+// by address and by ASN, which beat the default.
+func TestSelectInPrecedence(t *testing.T) {
+	s := NewSelector("downstream", []config.ASPAPeer{
+		{Address: "192.0.2.1", NeighborRole: "customer"},
+		{ASN: 64500, NeighborRole: "peer"},
+	})
+	peer := netip.MustParseAddr("192.0.2.1")
+	for _, tc := range []struct {
+		name      string
+		g         Group
+		addr      netip.Addr
+		asn       uint32
+		wantSrc   types.ASPAProcedureSource
+		wantProc  types.ASPAProcedure
+		wantRole  string
+		wantGroup string
+		wantCheck bool
+	}{
+		{"group role beats address", Group{"transit", "provider"}, peer, 64500,
+			types.ASPASourcePeerGroup, types.ASPADownstream, "provider", "transit", true},
+		{"group rs: no neighbor check", Group{"ix", "rs"}, peer, 64500,
+			types.ASPASourcePeerGroup, types.ASPAUpstream, "rs", "ix", false},
+		{"group without role: address", Group{Name: "dia"}, peer, 64500,
+			types.ASPASourceConfigAddress, types.ASPAUpstream, "customer", "", true},
+		{"no group: asn", Group{}, netip.MustParseAddr("192.0.2.9"), 64500,
+			types.ASPASourceConfigASN, types.ASPAUpstream, "peer", "", true},
+		{"no group: default", Group{}, netip.MustParseAddr("192.0.2.9"), 1,
+			types.ASPASourceDefault, types.ASPADownstream, "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := s.SelectIn(tc.g, tc.addr, tc.asn)
+			if got.Source != tc.wantSrc || got.Procedure != tc.wantProc || got.Role != tc.wantRole ||
+				got.Group != tc.wantGroup || got.NeighborCheck != tc.wantCheck {
+				t.Errorf("SelectIn = %+v, want source %s, procedure %s, role %q, group %q, neighbor check %v",
+					got, tc.wantSrc, tc.wantProc, tc.wantRole, tc.wantGroup, tc.wantCheck)
+			}
+		})
+	}
+}
+
+func TestSelectASNIn(t *testing.T) {
+	s := NewSelector("", []config.ASPAPeer{{ASN: 64500, NeighborRole: "customer"}})
+	if got := s.SelectASNIn(Group{"transit", "provider"}, 64500); got.Source != types.ASPASourcePeerGroup ||
+		got.Procedure != types.ASPADownstream || got.Group != "transit" || got.NeighborCheck {
+		t.Errorf("group role: %+v, want peer-group downstream without the neighbor check", got)
+	}
+	if got := s.SelectASNIn(Group{}, 64500); got.Source != types.ASPASourceConfigASN || got.NeighborCheck {
+		t.Errorf("no group: %+v, want config-asn without the neighbor check", got)
+	}
+	var nilSel *Selector
+	if got := nilSel.SelectIn(Group{"g", "provider"}, netip.Addr{}, 0); got != (Selection{}) {
+		t.Errorf("nil Selector SelectIn = %+v", got)
 	}
 }

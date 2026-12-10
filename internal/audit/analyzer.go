@@ -16,8 +16,9 @@ var postureOrder = map[string]int{
 	"path-suspect":   1,
 	"path-only":      2,
 	"unverified":     3,
-	"origin-only":    4,
-	"secured":        5,
+	"not-evaluated":  4,
+	"origin-only":    5,
+	"secured":        6,
 }
 
 // Analyze computes a RouterAuditReport for the given address from the routes
@@ -90,7 +91,7 @@ func Analyze(addr string, rib types.RIBType, routes []*types.Route, vrfOf func(t
 	for _, r := range local {
 		posture := string(r.SecurityPosture)
 		if posture == "" {
-			posture = "unverified"
+			posture = string(types.PostureNotEvaluated) // never validated
 		}
 
 		report.PostureSummary[posture]++

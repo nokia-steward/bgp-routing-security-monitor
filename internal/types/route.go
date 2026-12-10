@@ -140,6 +140,10 @@ const (
 	// unknown the origin is the router's member AS (LocalASN). ROAs are
 	// registered under the confederation identifier, so a VRP may not match.
 	OriginConfedMember
+	// OriginSubstituted: the origin from the path is a private AS, and ROV
+	// validated the route as its peer group's private-origin-as instead.
+	// OriginAS never returns it; only ROV and explain use it.
+	OriginSubstituted
 )
 
 // OriginAS returns the route's origin AS per RFC 6811 §2, and where it came
@@ -552,10 +556,14 @@ func (s ROVState) String() string {
 // table holds millions of these. Which VRPs matched, and how, is worked out
 // again at query time (rov.Annotator.Explain) rather than stored.
 type ROVResult struct {
-	State       ROVState
-	Code        ROVReasonCode
-	MatchedVRPs []VRP
-	Reason      string
+	State ROVState
+	Code  ROVReasonCode
+	// ValidatedOrigin is the AS the route was validated as when that is
+	// not its origin AS: a private origin replaced by its peer group's
+	// private-origin-as. Zero otherwise.
+	ValidatedOrigin uint32
+	MatchedVRPs     []VRP
+	Reason          string
 }
 
 // ROVReasonCode says why a route has its ROV state, as RFC 6811 and
@@ -763,15 +771,19 @@ const (
 	PosturePathOnly      SecurityPosture = "path-only"
 	PostureUnverified    SecurityPosture = "unverified"
 	PostureOriginInvalid SecurityPosture = "origin-invalid"
+	// PostureNotEvaluated: ROV was not run (switched off for the route's
+	// peer) and ASPA found no leak, or neither was run. Counted apart from
+	// unverified, which means RPKI was checked and covers nothing.
+	PostureNotEvaluated SecurityPosture = "not-evaluated"
 )
 
 // ComputePosture derives the combined security posture from ROV and ASPA states.
 // This implements the matrix from Architecture doc §2.4.3.
 //
-// A part that was not evaluated counts as no answer: ASPA NotEvaluated as
-// Unknown, and, until the not-evaluated posture arrives (Phase 2 PR3), ROV
-// NotEvaluated as NotFound. So a route leak still shows as path-suspect
-// with ROV switched off.
+// A part that was not evaluated counts as no answer. ASPA NotEvaluated
+// reads as Unknown. ROV NotEvaluated gives not-evaluated, except with ASPA
+// Invalid, which stays path-suspect (ROV read as NotFound), so a route
+// leak still shows with ROV switched off.
 func ComputePosture(rov ROVState, aspa ASPAState) SecurityPosture {
 	return DerivePosture(rov, aspa).Posture
 }
@@ -787,10 +799,11 @@ type PostureDerivation struct {
 	// ROVSubstituted and ASPASubstituted report the substitutions: ROV
 	// NotEvaluated read as NotFound, ASPA NotEvaluated read as Unknown.
 	ROVSubstituted, ASPASubstituted bool
-	// Row is the matrix row, 1 to 7, as the explain design numbers them:
+	// Row is the matrix row, 1 to 8, as the explain design numbers them:
 	// 1 ROV Invalid; 2 Valid/Valid; 3 Valid/Unknown or Unverifiable;
 	// 4 Valid/Invalid; 5 NotFound/Valid; 6 NotFound/Invalid;
-	// 7 NotFound/Unknown or Unverifiable.
+	// 7 NotFound/Unknown or Unverifiable; 8 ROV NotEvaluated, ASPA
+	// anything but Invalid.
 	Row int
 }
 
@@ -798,11 +811,16 @@ type PostureDerivation struct {
 // substitutions, and the matrix row.
 func DerivePosture(rov ROVState, aspa ASPAState) PostureDerivation {
 	d := PostureDerivation{ROV: rov, ASPA: aspa}
-	if rov == ROVNotEvaluated {
-		d.ROV, d.ROVSubstituted = ROVNotFound, true // TODO(PR3): posture not-evaluated
-	}
 	if aspa == ASPANotEvaluated {
 		d.ASPA, d.ASPASubstituted = ASPAUnknown, true
+	}
+	if rov == ROVNotEvaluated {
+		if d.ASPA != ASPAInvalid {
+			d.Posture, d.Row = PostureNotEvaluated, 8
+			return d
+		}
+		// A leak shows whatever ROV says: read as NotFound, row 6.
+		d.ROV, d.ROVSubstituted = ROVNotFound, true
 	}
 	switch {
 	case d.ROV == ROVInvalid:

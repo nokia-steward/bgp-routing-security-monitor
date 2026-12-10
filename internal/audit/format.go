@@ -40,7 +40,7 @@ func FormatTable(r *RouterAuditReport) string {
 		fmt.Fprintln(&buf, "  POSTURE SUMMARY")
 		tw := tabwriter.NewWriter(&buf, 0, 0, 3, ' ', 0)
 		fmt.Fprintln(tw, "  POSTURE\tCOUNT\t%")
-		for _, posture := range []string{"secured", "origin-only", "path-only", "unverified", "path-suspect", "origin-invalid"} {
+		for _, posture := range []string{"secured", "origin-only", "path-only", "unverified", "not-evaluated", "path-suspect", "origin-invalid"} {
 			if n := r.PostureSummary[posture]; n > 0 {
 				pct := 0.0
 				if r.TotalRoutes > 0 {
@@ -120,7 +120,7 @@ func FormatMarkdown(r *RouterAuditReport) string {
 		fmt.Fprintf(&buf, "## Posture Summary\n\n")
 		fmt.Fprintln(&buf, "| Posture | Count | % |")
 		fmt.Fprintln(&buf, "|---|---|---|")
-		for _, posture := range []string{"secured", "origin-only", "path-only", "unverified", "path-suspect", "origin-invalid"} {
+		for _, posture := range []string{"secured", "origin-only", "path-only", "unverified", "not-evaluated", "path-suspect", "origin-invalid"} {
 			if n := r.PostureSummary[posture]; n > 0 {
 				pct := 0.0
 				if r.TotalRoutes > 0 {

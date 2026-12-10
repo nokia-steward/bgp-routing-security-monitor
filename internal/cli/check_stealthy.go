@@ -282,6 +282,8 @@ func classifyRIB(r stealthyRoute) (state, reason string) {
 	switch strings.ToLower(r.Posture) {
 	case "origin-only", "origin-valid", "valid", "unverified", "":
 		return "CLEAN", "ROV " + r.ROV + ", no path violations"
+	case "not-evaluated":
+		return "CLEAN", "ROV not evaluated for this peer, no path violations"
 	case "origin-invalid":
 		return "SUSPICIOUS", "ROV Invalid — origin AS does not match ROA"
 	case "path-suspect":
