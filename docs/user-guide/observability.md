@@ -479,7 +479,18 @@ kind) from startup. Neither is exported with a single `--cache`.
 ```text
 raven_rtr_divergent_items{cache="fort.example.net:323", kind="vrp_missing"}   # Persistent differences attributed to the cache
 raven_rtr_compared{cache="fort.example.net:323"}                              # 1 while in the comparison, 0 otherwise
+raven_rtr_divergence_files_total{cache="fort.example.net:323", reason="divergence", result="written"}   # Lists of differences (--divergence-dir)
 ```
+
+With `--divergence-dir`, `raven_rtr_divergence_files_total` counts the
+[lists of a cache's differences](../reference/telemetry-ndjson.md#divergence-files)
+by `reason` (`divergence`, `data_regressed`, `signal`) and `result`:
+`written`; `failed`, the file could not be written (a full disk, a
+directory gone or not writable); `dropped`, not written at all, because 16
+lists were already waiting or the monitor was stopping. It is exported at 0
+for every cache, reason and result from startup. The
+RavenRTRDivergenceFilesNotWritten alert in
+`deploy/prometheus/raven-alerts.yml` fires when a list is not written.
 
 `raven_rtr_compared` is 1 while the cache is connected and has completed a
 sync in its current session, and 0 otherwise: from startup until its first

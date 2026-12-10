@@ -161,6 +161,17 @@ var (
 		Help: "1 while the RTR cache is in the cross-cache comparison (connected and synced in its current session), 0 otherwise (raven rtr monitor with several --cache).",
 	}, []string{"cache"})
 
+	// raven rtr monitor with several caches and --divergence-dir: the
+	// lists of a cache's differences, by why they were made (divergence,
+	// data_regressed, signal) and what became of them: written; failed,
+	// the file could not be written; dropped, too many lists were waiting
+	// to be written or the monitor was stopping. Labels: cache, reason,
+	// result.
+	RTRDivergenceFiles = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "raven_rtr_divergence_files_total",
+		Help: "Lists of an RTR cache's differences for --divergence-dir, by reason (divergence, data_regressed, signal) and result (written, failed, dropped) (raven rtr monitor with several --cache).",
+	}, []string{"cache", "reason", "result"})
+
 	// Route counts by security posture, AFI and RIB: the routes the routers
 	// receive (rib adj-rib-in-pre, adj-rib-in-post) and select (loc-rib),
 	// each RIB apart, so that a route reported in two RIBs is never added

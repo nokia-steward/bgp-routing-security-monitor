@@ -282,6 +282,7 @@ func newRTRMonitorCmd() *cobra.Command {
 		compareSettle   time.Duration
 		divergenceDir   string
 		divergenceMax   int
+		divergenceKeep  time.Duration
 		logFile         string
 		transport       string
 		prometheus      string
@@ -313,7 +314,9 @@ names the file as items_file), when a cache returns to earlier data
 (data_regressed) and, for every compared cache, each time it gets SIGUSR1.
 A file lists at most --divergence-max-items of them, taken from each kind in
 turn; its counts are of all of them. raven rtr dump writes a cache's whole
-data set.`,
+data set. At startup the monitor removes the temporary files an earlier run
+left in the directory, and with --divergence-keep it removes the files older
+than that; give each monitor a directory of its own.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			log := initLogger()
 
@@ -331,6 +334,9 @@ data set.`,
 			}
 			if divergenceMax < 0 {
 				return fmt.Errorf("invalid --divergence-max-items %d: must not be negative", divergenceMax)
+			}
+			if divergenceKeep < 0 {
+				return fmt.Errorf("invalid --divergence-keep %s: must not be negative", divergenceKeep)
 			}
 
 			// Open the NDJSON sink for append, creating it if absent.
@@ -375,10 +381,11 @@ data set.`,
 			case set.cmp == nil:
 				log.Warn("--divergence-dir needs several caches to compare: nothing will be written there", "dir", divergenceDir)
 			default:
-				if divFiles, err = newDivergenceFiles(expandHome(divergenceDir), log); err != nil {
+				if divFiles, err = newDivergenceFiles(expandHome(divergenceDir), divergenceKeep, log); err != nil {
 					f.Close()
 					return err
 				}
+				initDivergenceFileMetrics(caches)
 				set.cmp.OnList(divFiles.accept, divergenceMax)
 			}
 			seedFromLog(detector, logFile, caches, log)
@@ -490,6 +497,8 @@ data set.`,
 		"with several caches: directory to write the list of a cache's differences to (at most --divergence-max-items), when a divergence episode opens, on data_regressed and on SIGUSR1 (empty: no files)")
 	cmd.Flags().IntVar(&divergenceMax, "divergence-max-items", defaultDivergenceMaxItems,
 		"with --divergence-dir: the most differences a file lists, taken from each kind in turn; its counts are of all of them (0: no cap)")
+	cmd.Flags().DurationVar(&divergenceKeep, "divergence-keep", 0,
+		"with --divergence-dir: remove the files last modified longer ago than this, at startup and every tenth of it (at least 1m, at most 1h) (0: keep them all)")
 	cmd.Flags().StringVar(&logFile, "log-file", "rtr-telemetry.ndjson", "path to NDJSON telemetry output file")
 	cmd.Flags().StringVar(&transport, "transport", "tcp", "RTR transport: tcp or tls")
 	cmd.Flags().StringVar(&prometheus, "prometheus", "", "Prometheus listen address (e.g. :9595); empty disables metrics")

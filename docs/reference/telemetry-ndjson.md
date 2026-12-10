@@ -581,7 +581,17 @@ cannot be written (a full disk, a missing directory) is logged as a
 warning and the monitor goes on; its record, if it has one, still names
 it. Up to 16 lists wait to be written; one that finds no room is dropped,
 with a warning, and its record has no `items_file`. When the monitor
-stops it waits up to 30 seconds for the lists still waiting.
+stops it waits up to 30 seconds for the lists still waiting. With
+`--prometheus`, `raven_rtr_divergence_files_total{cache,reason,result}`
+counts the lists `written`, `failed` and `dropped`.
+
+The files stay until they are removed. With `--divergence-keep <duration>`
+the monitor removes those last modified longer ago than that, at startup
+and then every tenth of the duration (at least a minute and at most an hour
+apart). At startup it also removes the temporary files that a run stopped
+mid-write left behind. It removes only regular files with the names above,
+or the temporary names of those, so give each monitor a directory of its
+own: two monitors in one directory would remove each other's files.
 
 ```json
 {

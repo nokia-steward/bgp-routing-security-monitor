@@ -149,3 +149,11 @@ groups:
         annotations:
           summary: "RAVEN {{ $labels.instance }} dropped events that event rules act on"
           description: "RAVEN {{ $labels.instance }} dropped events in the last 10 minutes (reason {{ $labels.reason }}) that matched an event rule with an action: those webhooks, log lines or FlowSpec rules did not run, and a must-fire alert may have been missed. Check the rules' targets (webhook endpoints, GoBGP) for slowness and RAVEN's log for \"event channel full\"."
+
+      - alert: RavenRTRDivergenceFilesNotWritten
+        expr: increase(raven_rtr_divergence_files_total{result!="written"}[10m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "raven rtr monitor {{ $labels.instance }} did not write a list of the differences of RTR cache {{ $labels.cache }}"
+          description: "raven rtr monitor {{ $labels.instance }} did not write a list of the differences of cache {{ $labels.cache }} in the last 10 minutes (reason {{ $labels.reason }}, result {{ $labels.result }}). failed: the file could not be written, usually a full disk or a --divergence-dir that is gone or not writable; dropped: 16 lists were already waiting to be written. Check the monitor's log and the space left where --divergence-dir is."

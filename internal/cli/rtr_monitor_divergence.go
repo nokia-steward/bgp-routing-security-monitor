@@ -7,10 +7,12 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/metrics"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/telemetry"
 )
 
@@ -31,11 +33,59 @@ const defaultDivergenceMaxItems = 100000
 // lists still queued to be written.
 const divergenceDrain = 30 * time.Second
 
+// What became of a list of differences, as raven_rtr_divergence_files_total
+// counts it: written to its file; failed, the file could not be written;
+// dropped, not written at all, because too many lists were waiting or the
+// monitor was stopping.
+const (
+	divergenceWritten = "written"
+	divergenceFailed  = "failed"
+	divergenceDropped = "dropped"
+)
+
+// divergenceReasons are the reasons a list is made for, as its file name
+// and raven_rtr_divergence_files_total have them.
+var divergenceReasons = []string{telemetry.ListOnDivergence, telemetry.ListOnDataRegressed, telemetry.ListOnSignal}
+
+// divergenceFilePattern matches the name divergenceFileName gives a file,
+// and divergenceTempPattern the name of its temporary file (os.CreateTemp
+// puts digits after it). These are the only files the monitor removes from
+// --divergence-dir.
+var (
+	divergenceFilePattern = regexp.MustCompile(`^[A-Za-z0-9._-]+-[0-9]{8}T[0-9]{6}\.[0-9]{3}Z-(` +
+		strings.Join(divergenceReasons, "|") + `)\.json$`)
+	divergenceTempPattern = regexp.MustCompile(`^\.[A-Za-z0-9._-]+-[0-9]{8}T[0-9]{6}\.[0-9]{3}Z-(` +
+		strings.Join(divergenceReasons, "|") + `)\.json\.[0-9]+$`)
+)
+
+// divergencePruneEvery is how often, with --divergence-keep keep, the
+// monitor looks for files older than keep: a tenth of it, at least a
+// minute and at most an hour. A file is removed at most that much later
+// than keep.
+func divergencePruneEvery(keep time.Duration) time.Duration {
+	return min(max(keep/10, time.Minute), time.Hour)
+}
+
+// initDivergenceFileMetrics exports raven_rtr_divergence_files_total at 0
+// for every cache, reason and result, so that an alert on its increase
+// catches the first list that is not written.
+func initDivergenceFileMetrics(caches []string) {
+	for _, cache := range caches {
+		for _, reason := range divergenceReasons {
+			for _, result := range []string{divergenceWritten, divergenceFailed, divergenceDropped} {
+				metrics.RTRDivergenceFiles.WithLabelValues(cache, reason, result).Add(0)
+			}
+		}
+	}
+}
+
 // divergenceFiles writes the lists of differences that the comparison of
-// several caches makes (--divergence-dir): one file a list, in dir.
+// several caches makes (--divergence-dir): one file a list, in dir. With
+// keep (--divergence-keep) it removes the files older than that.
 type divergenceFiles struct {
-	dir string
-	log *slog.Logger
+	dir  string
+	keep time.Duration
+	log  *slog.Logger
 
 	mu     sync.Mutex
 	closed bool
@@ -52,24 +102,106 @@ type divergenceJob struct {
 	list *telemetry.DivergenceList
 }
 
-// newDivergenceFiles creates dir if it is missing and starts the writer.
-func newDivergenceFiles(dir string, log *slog.Logger) (*divergenceFiles, error) {
+// newDivergenceFiles creates dir if it is missing, removes the temporary
+// files an earlier run left in it and, with keep, the files older than
+// keep, and starts the writer, which with keep removes those again every
+// divergencePruneEvery(keep).
+func newDivergenceFiles(dir string, keep time.Duration, log *slog.Logger) (*divergenceFiles, error) {
+	return startDivergenceFiles(dir, keep, divergencePruneEvery(keep), log)
+}
+
+// startDivergenceFiles is newDivergenceFiles with the interval between two
+// looks for old files.
+func startDivergenceFiles(dir string, keep, pruneEvery time.Duration, log *slog.Logger) (*divergenceFiles, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("--divergence-dir: %w", err)
 	}
-	d := &divergenceFiles{dir: dir, log: log, queue: make(chan divergenceJob, divergenceQueue), done: make(chan struct{})}
+	d := &divergenceFiles{dir: dir, keep: keep, log: log, queue: make(chan divergenceJob, divergenceQueue), done: make(chan struct{})}
+	d.removeTemps()
+	d.prune()
 	go func() {
 		defer close(d.done)
-		for job := range d.queue {
-			d.write(job)
-			if job.list.Reason == telemetry.ListOnSignal {
-				d.mu.Lock()
-				d.signalled--
-				d.mu.Unlock()
+		var tick <-chan time.Time
+		if keep > 0 {
+			t := time.NewTicker(pruneEvery)
+			defer t.Stop()
+			tick = t.C
+		}
+		for {
+			select {
+			case job, ok := <-d.queue:
+				if !ok {
+					return
+				}
+				d.write(job)
+				if job.list.Reason == telemetry.ListOnSignal {
+					d.mu.Lock()
+					d.signalled--
+					d.mu.Unlock()
+				}
+			case <-tick:
+				d.prune()
 			}
 		}
 	}()
 	return d, nil
+}
+
+// ownFiles returns the regular files in dir whose names match pattern.
+func (d *divergenceFiles) ownFiles(pattern *regexp.Regexp) []os.DirEntry {
+	entries, err := os.ReadDir(d.dir)
+	if err != nil {
+		d.log.Warn("could not read the directory of the lists of RTR caches' differences", "dir", d.dir, "error", err)
+		return nil
+	}
+	var out []os.DirEntry
+	for _, e := range entries {
+		if e.Type().IsRegular() && pattern.MatchString(e.Name()) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// removeTemps removes the temporary files that an earlier run, stopped
+// while it wrote them, left in the directory. The monitor writes only
+// through its writer, which has not started, so none of them is its own:
+// the directory must not be shared with another monitor.
+func (d *divergenceFiles) removeTemps() {
+	n := 0
+	for _, e := range d.ownFiles(divergenceTempPattern) {
+		if err := os.Remove(filepath.Join(d.dir, e.Name())); err != nil && !os.IsNotExist(err) {
+			d.log.Warn("could not remove a temporary file left by an earlier run", "file", filepath.Join(d.dir, e.Name()), "error", err)
+			continue
+		}
+		n++
+	}
+	if n > 0 {
+		d.log.Info("removed the temporary files an earlier run left", "dir", d.dir, "files", n)
+	}
+}
+
+// prune removes, with keep, the files last modified more than keep ago.
+func (d *divergenceFiles) prune() {
+	if d.keep <= 0 {
+		return
+	}
+	cutoff := time.Now().Add(-d.keep)
+	n := 0
+	for _, e := range d.ownFiles(divergenceFilePattern) {
+		info, err := e.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(d.dir, e.Name())); err != nil && !os.IsNotExist(err) {
+			d.log.Warn("could not remove an old list of an RTR cache's differences", "file", filepath.Join(d.dir, e.Name()), "error", err)
+			continue
+		}
+		n++
+	}
+	if n > 0 {
+		d.log.Info("removed the lists of RTR caches' differences older than --divergence-keep", "dir", d.dir, "files", n, "keep", d.keep)
+	}
 }
 
 // divergenceFileName names the file of a list: the cache, the time the list
@@ -97,6 +229,7 @@ func (d *divergenceFiles) accept(l *telemetry.DivergenceList) string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed {
+		metrics.RTRDivergenceFiles.WithLabelValues(l.Cache, l.Reason, divergenceDropped).Inc()
 		return ""
 	}
 	select {
@@ -106,6 +239,7 @@ func (d *divergenceFiles) accept(l *telemetry.DivergenceList) string {
 		}
 		return name
 	default:
+		metrics.RTRDivergenceFiles.WithLabelValues(l.Cache, l.Reason, divergenceDropped).Inc()
 		d.log.Warn("too many lists of differences wait to be written, this one is dropped",
 			"cache", l.Cache, "reason", l.Reason, "items", l.Len(), "dir", d.dir)
 		return ""
@@ -140,11 +274,13 @@ func (d *divergenceFiles) write(job divergenceJob) {
 		}
 		return os.Rename(f.Name(), path)
 	}()
+	l := job.list
 	if err != nil {
+		metrics.RTRDivergenceFiles.WithLabelValues(l.Cache, l.Reason, divergenceFailed).Inc()
 		d.log.Warn("could not write the list of an RTR cache's differences", "file", path, "error", err)
 		return
 	}
-	l := job.list
+	metrics.RTRDivergenceFiles.WithLabelValues(l.Cache, l.Reason, divergenceWritten).Inc()
 	d.log.Info("wrote the list of an RTR cache's differences", "file", path, "cache", l.Cache, "reason", l.Reason,
 		"items", l.Len(), "total", l.Total, "truncated", l.Truncated, "counts", l.Counts, "settling", l.Settling)
 }

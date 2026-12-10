@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/rtr/rtrtest"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/telemetry"
@@ -49,7 +52,7 @@ func runCompareFiles(t *testing.T, srvs []*rtrtest.Server, detector *telemetry.D
 func runCompareFilesCapped(t *testing.T, srvs []*rtrtest.Server, detector *telemetry.Detector, maxItems int) (*compareRun, func() map[string]divergenceDoc) {
 	t.Helper()
 	dir := t.TempDir()
-	files, err := newDivergenceFiles(dir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	files, err := newDivergenceFiles(dir, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +331,7 @@ func TestDivergenceFileOnDataRegressed(t *testing.T) {
 // nothing more: the monitor goes on, and the record still names the file.
 func TestDivergenceFileWriteFailureIsNotFatal(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "lists")
-	files, err := newDivergenceFiles(dir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	files, err := newDivergenceFiles(dir, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -434,7 +437,7 @@ func TestDivergenceFileQueueFull(t *testing.T) {
 func TestDivergenceFileTempRemoved(t *testing.T) {
 	dir := t.TempDir()
 	out := &lockedBuffer{}
-	files, err := newDivergenceFiles(dir, slog.New(slog.NewTextHandler(out, nil)))
+	files, err := newDivergenceFiles(dir, 0, slog.New(slog.NewTextHandler(out, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -488,5 +491,258 @@ func TestDivergenceFileUncapped(t *testing.T) {
 	}
 	if md := doc.Metadata; md.Total != 31 || md.Truncated || md.Items != 31 || len(doc.Items) != 31 {
 		t.Errorf("total %d truncated %v items %d (%d in the list), want all 31 and not truncated", md.Total, md.Truncated, md.Items, len(doc.Items))
+	}
+}
+
+// divergenceFixture creates, in dir, a temporary file of the writer's (as
+// os.CreateTemp names it), a list modified at mtime, and files that are not
+// the monitor's: they must survive whatever it removes. It returns the
+// paths of the temporary file and of the list.
+func divergenceFixture(t *testing.T, dir string, at, mtime time.Time) (temp, list string) {
+	t.Helper()
+	name := divergenceFileName(&telemetry.DivergenceList{Cache: "rtr.example.net:3323", Reason: telemetry.ListOnDataRegressed, Generated: at})
+	f, err := os.CreateTemp(dir, "."+name+".*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	list = filepath.Join(dir, name)
+	if err := os.WriteFile(list, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(list, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+	return f.Name(), list
+}
+
+// foreignFiles creates files and a directory that look old and, some of
+// them, like the monitor's, but are not regular files it wrote.
+func foreignFiles(t *testing.T, dir string, mtime time.Time) []string {
+	t.Helper()
+	var out []string
+	for _, name := range []string{"notes.txt", ".hidden", "rtr.example.net_3323-20261128T160405.007Z-other.json"} {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, p)
+	}
+	// a directory and a link with the names of a list and of a temporary file
+	sub := filepath.Join(dir, "rtr.example.net_3323-20261128T160405.007Z-signal.json")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, ".rtr.example.net_3323-20261128T160405.007Z-signal.json.123")
+	if err := os.Symlink(filepath.Join(dir, "notes.txt"), link); err != nil {
+		t.Fatal(err)
+	}
+	out = append(out, sub, link)
+	for _, p := range out {
+		if err := os.Chtimes(p, mtime, mtime); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
+	return out
+}
+
+func exists(t *testing.T, path string) bool {
+	t.Helper()
+	_, err := os.Lstat(path)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return err == nil
+}
+
+// At startup the temporary files of an earlier run are removed, whatever
+// --divergence-keep; the lists are kept without it. Nothing that is not the
+// monitor's is touched.
+func TestDivergenceFilesStartupRemovesTemps(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().Add(-72 * time.Hour)
+	temp, list := divergenceFixture(t, dir, old, old)
+	foreign := foreignFiles(t, dir, old)
+	out := &lockedBuffer{}
+	files, err := newDivergenceFiles(dir, 0, slog.New(slog.NewTextHandler(out, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files.close()
+	if exists(t, temp) {
+		t.Errorf("temporary file %s left", temp)
+	}
+	if !exists(t, list) {
+		t.Errorf("list %s removed without --divergence-keep", list)
+	}
+	for _, p := range foreign {
+		if !exists(t, p) {
+			t.Errorf("%s removed: not the monitor's", p)
+		}
+	}
+	if !strings.Contains(out.String(), "removed the temporary files an earlier run left") {
+		t.Errorf("no log line for the removed temporary file; log:\n%s", out.String())
+	}
+}
+
+// --divergence-keep: at startup, and then every so often, the lists last
+// modified longer ago than keep are removed, and the newer ones kept.
+func TestDivergenceFilesKeep(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	_, old := divergenceFixture(t, dir, now.Add(-49*time.Hour), now.Add(-49*time.Hour))
+	_, recent := divergenceFixture(t, dir, now.Add(-time.Hour), now.Add(-time.Hour))
+	foreign := foreignFiles(t, dir, now.Add(-72*time.Hour))
+	files, err := startDivergenceFiles(dir, 48*time.Hour, 10*time.Millisecond, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer files.close()
+	if exists(t, old) {
+		t.Errorf("%s, older than --divergence-keep, kept at startup", old)
+	}
+	if !exists(t, recent) {
+		t.Errorf("%s removed, newer than --divergence-keep", recent)
+	}
+
+	// A list that ages past keep while the monitor runs goes at the next look.
+	_, aged := divergenceFixture(t, dir, now.Add(-2*time.Hour), now.Add(-2*time.Hour))
+	if err := os.Chtimes(aged, now.Add(-50*time.Hour), now.Add(-50*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for exists(t, aged) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s, older than --divergence-keep, still there", aged)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !exists(t, recent) {
+		t.Errorf("%s removed, newer than --divergence-keep", recent)
+	}
+	for _, p := range foreign {
+		if !exists(t, p) {
+			t.Errorf("%s removed: not the monitor's", p)
+		}
+	}
+}
+
+func TestDivergencePruneEvery(t *testing.T) {
+	for keep, want := range map[time.Duration]time.Duration{
+		time.Minute:      time.Minute,
+		30 * time.Minute: 3 * time.Minute,
+		24 * time.Hour:   time.Hour,
+	} {
+		if got := divergencePruneEvery(keep); got != want {
+			t.Errorf("keep %v: every %v, want %v", keep, got, want)
+		}
+	}
+}
+
+// divergenceFilesSeries returns raven_rtr_divergence_files_total of cache
+// by reason and result, as the default registry exports it.
+func divergenceFilesSeries(t *testing.T, cache string) map[[2]string]float64 {
+	t.Helper()
+	mfs, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[[2]string]float64{}
+	for _, mf := range mfs {
+		if mf.GetName() != "raven_rtr_divergence_files_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			labels := map[string]string{}
+			for _, l := range m.GetLabel() {
+				labels[l.GetName()] = l.GetValue()
+			}
+			if labels["cache"] == cache {
+				out[[2]string{labels["reason"], labels["result"]}] = m.GetCounter().GetValue()
+			}
+		}
+	}
+	return out
+}
+
+// raven_rtr_divergence_files_total starts at 0 for every reason and result
+// of a cache, and counts each list as written, failed or dropped.
+func TestDivergenceFilesMetric(t *testing.T) {
+	// a cache of its own for each run: the counters outlive the test (-count)
+	cache := fmt.Sprintf("metric-%d.example.net:3323", time.Now().UnixNano())
+	initDivergenceFileMetrics([]string{cache})
+	if got := divergenceFilesSeries(t, cache); len(got) != 9 {
+		t.Errorf("series %v, want 3 reasons x 3 results at 0", got)
+	} else {
+		for k, v := range got {
+			if v != 0 {
+				t.Errorf("%v at %v, want 0", k, v)
+			}
+		}
+	}
+
+	dir := t.TempDir()
+	files, err := newDivergenceFiles(dir, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now()
+	list := func(reason string) *telemetry.DivergenceList {
+		return &telemetry.DivergenceList{Cache: cache, Reason: reason, Generated: at,
+			Counts: map[string]int{}, Settling: map[string]int{}}
+	}
+	if files.accept(list(telemetry.ListOnDivergence)) == "" {
+		t.Fatal("the list was not queued")
+	}
+	// a directory with something in it where the file goes: the rename fails
+	failing := list(telemetry.ListOnDataRegressed)
+	if err := os.MkdirAll(filepath.Join(dir, divergenceFileName(failing), "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if files.accept(failing) == "" {
+		t.Fatal("the list was not queued")
+	}
+	files.close()
+	if files.accept(list(telemetry.ListOnSignal)) != "" {
+		t.Fatal("a list accepted after close")
+	}
+	// the queue full: no writer, a queue of one
+	d := &divergenceFiles{dir: t.TempDir(), log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		queue: make(chan divergenceJob, 1), done: make(chan struct{})}
+	d.accept(list(telemetry.ListOnSignal))
+	d.accept(list(telemetry.ListOnSignal))
+
+	want := map[[2]string]float64{
+		{telemetry.ListOnDivergence, divergenceWritten}:   1,
+		{telemetry.ListOnDataRegressed, divergenceFailed}: 1,
+		{telemetry.ListOnSignal, divergenceDropped}:       2, // after close, and on the full queue
+	}
+	for k, v := range divergenceFilesSeries(t, cache) {
+		if v != want[k] {
+			t.Errorf("%s %s: %v, want %v", k[0], k[1], v, want[k])
+		}
+	}
+}
+
+// The patterns of the files the monitor removes match the names it gives.
+func TestDivergenceFilePatterns(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 11, 28, 17, 4, 5, 7_999_999, time.UTC)
+	for _, cache := range []string{"rtr.example.net:3323", "[2001:db8::1]:3323", "../../etc/passwd:1"} {
+		for _, reason := range divergenceReasons {
+			name := divergenceFileName(&telemetry.DivergenceList{Cache: cache, Reason: reason, Generated: at})
+			if !divergenceFilePattern.MatchString(name) || divergenceTempPattern.MatchString(name) {
+				t.Errorf("%s: the list's pattern does not match it, or the temporary file's does", name)
+			}
+			f, err := os.CreateTemp(dir, "."+name+".*")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.Close()
+			temp := filepath.Base(f.Name())
+			if !divergenceTempPattern.MatchString(temp) || divergenceFilePattern.MatchString(temp) {
+				t.Errorf("%s: the temporary file's pattern does not match it, or the list's does", temp)
+			}
+		}
 	}
 }

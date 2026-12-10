@@ -162,6 +162,7 @@ address as configured) or `router` (the BMP sysName). Alertmanager groups by
 | RavenMemoryGrowth | warning | RSS on course to pass `GOMEMLIMIT` within 24h, sustained 1h, after 6h of uptime |
 | RavenWatchEventsDropped | warning | `raven watch` events dropped in the last 10m |
 | RavenEventsDropped | warning | Events that matched an event rule with an action were dropped in the last 10m |
+| RavenRTRDivergenceFilesNotWritten | warning | `raven rtr monitor` did not write a list of a cache's differences (`--divergence-dir`) in the last 10m |
 
 Alertmanager inhibits RAVEN's other alerts for an instance while RavenDown
 fires, and RavenRTRStale and RavenRTRSerialStalled for a cache while its data
@@ -247,3 +248,15 @@ queued, so the rules' actions are not keeping up, usually because a webhook
 endpoint or GoBGP is slow or timing out. Check RAVEN's log for `event channel
 full` and `action failed`, fix the slow target, and check `raven routes` for
 the state the missed events would have reported.
+
+**RavenRTRDivergenceFilesNotWritten.** `raven rtr monitor` made a list of a
+cache's differences for `--divergence-dir` and did not write it
+(`raven_rtr_divergence_files_total`, by `reason` and `result`). `failed`
+means the file could not be written: the monitor's log has `could not write
+the list` with the file and the error, usually a full disk or a directory
+that is gone or not writable. `dropped` means 16 lists were already waiting
+to be written, so the disk is slow or many episodes opened at once; the log
+has `this one is dropped`. The records are in the NDJSON either way, a
+`divergence` record with up to 20 of the items. Free the space, or set
+`--divergence-keep` so the directory stops growing, and send the monitor
+SIGUSR1 for a fresh list of every compared cache.
