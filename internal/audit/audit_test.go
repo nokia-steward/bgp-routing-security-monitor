@@ -24,7 +24,7 @@ func makeRoute(routerID, peerAddr string, peerASN uint32, prefix string, asPath 
 // ─── TestAnalyze_Empty ───
 
 func TestAnalyze_Empty(t *testing.T) {
-	report := Analyze("192.0.2.1", types.AdjRIBInPre, nil)
+	report := Analyze("192.0.2.1", types.AdjRIBInPre, nil, nil)
 	if report.TotalRoutes != 0 {
 		t.Errorf("TotalRoutes: got %d, want 0", report.TotalRoutes)
 	}
@@ -52,7 +52,7 @@ func TestAnalyze_RouterFilter(t *testing.T) {
 		makeRoute("10.0.0.2", "192.0.2.2", 65002, "3.0.0.0/24", []uint32{65002}, types.ROVValid, types.ASPAValid),
 	}
 
-	report := Analyze("192.0.2.1", types.AdjRIBInPre, routes)
+	report := Analyze("192.0.2.1", types.AdjRIBInPre, routes, nil)
 	if report.TotalRoutes != 2 {
 		t.Errorf("TotalRoutes: got %d, want 2", report.TotalRoutes)
 	}
@@ -68,7 +68,7 @@ func TestAnalyze_ROVCoverage(t *testing.T) {
 		makeRoute("10.0.0.1", "192.0.2.1", 65001, "4.0.0.0/24", []uint32{65001}, types.ROVNotFound, types.ASPAUnknown),
 	}
 
-	report := Analyze("192.0.2.1", types.AdjRIBInPre, routes)
+	report := Analyze("192.0.2.1", types.AdjRIBInPre, routes, nil)
 	// 2 out of 4 have ROV state != NotFound
 	want := 0.5
 	if report.ROVCoverage != want {
@@ -86,7 +86,7 @@ func TestAnalyze_ASPACoverage(t *testing.T) {
 		makeRoute("10.0.0.1", "192.0.2.1", 65001, "4.0.0.0/24", []uint32{65001}, types.ROVValid, types.ASPAUnknown),
 	}
 
-	report := Analyze("192.0.2.1", types.AdjRIBInPre, routes)
+	report := Analyze("192.0.2.1", types.AdjRIBInPre, routes, nil)
 	// 2 out of 4 have ASPA state != Unknown
 	want := 0.5
 	if report.ASPACoverage != want {
@@ -104,7 +104,7 @@ func TestAnalyze_PostureSummary(t *testing.T) {
 		makeRoute("10.0.0.1", "192.0.2.1", 65001, "4.0.0.0/24", []uint32{65001}, types.ROVNotFound, types.ASPAUnknown),
 	}
 
-	report := Analyze("192.0.2.1", types.AdjRIBInPre, routes)
+	report := Analyze("192.0.2.1", types.AdjRIBInPre, routes, nil)
 
 	if got := report.PostureSummary["secured"]; got != 2 {
 		t.Errorf("secured: got %d, want 2", got)
@@ -131,7 +131,7 @@ func TestAnalyze_TopOffenders(t *testing.T) {
 		makeRoute("10.0.0.1", "192.0.2.1", 65001, "30.0.0.0/24", []uint32{65300}, types.ROVValid, types.ASPAValid),
 	}
 
-	report := Analyze("192.0.2.1", types.AdjRIBInPre, routes)
+	report := Analyze("192.0.2.1", types.AdjRIBInPre, routes, nil)
 
 	if len(report.TopOffenders) != 2 {
 		t.Fatalf("TopOffenders: got %d entries, want 2", len(report.TopOffenders))

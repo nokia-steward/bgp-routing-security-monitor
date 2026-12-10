@@ -56,12 +56,13 @@ func (a *LogAction) Name() string { return "log" }
 
 // Execute logs the event at the configured slog level.
 func (a *LogAction) Execute(ctx context.Context, event Event) error {
-	var prefix, peer, distinguisher, rib string
+	var prefix, peer, distinguisher, rib, vrf string
 	if r := event.Route; r != nil {
 		prefix = r.Prefix.String()
 		peer = r.PeerAddr.String()
 		distinguisher = types.FormatRD(r.PeerDistinguisher)
 		rib = r.RIBType.String()
+		vrf = event.VRF
 	}
 	// A rule fires once per route, RIB and instance, so the peer, its
 	// distinguisher and the RIB say which of them fired.
@@ -71,6 +72,7 @@ func (a *LogAction) Execute(ctx context.Context, event Event) error {
 		"prefix", prefix,
 		"peer", peer,
 		"peer_distinguisher", distinguisher,
+		"vrf", vrf,
 		"rib", rib,
 		"old_posture", event.OldPosture,
 		"new_posture", event.NewPosture,
@@ -133,16 +135,22 @@ type webhookPayload struct {
 	// PeerDistinguisher is the peer's VRF RD, "" for a global-instance
 	// peer; RIB is the route's RIB (adj-rib-in-pre, loc-rib, ...). A
 	// rule fires once per route, RIB and instance.
-	PeerDistinguisher string   `json:"peer_distinguisher"`
-	RIB               string   `json:"rib"`
-	PeerASN           uint32   `json:"peer_asn"`
-	OriginASN         uint32   `json:"origin_asn"`
-	ProtectedASNs     []uint32 `json:"protected_asns,omitempty"`
-	OldPosture        string   `json:"old_posture"`
-	NewPosture        string   `json:"new_posture"`
-	ROVState          string   `json:"rov_state"`
-	ASPAState         string   `json:"aspa_state"`
-	CacheName         string   `json:"cache_name"`
+	PeerDistinguisher string `json:"peer_distinguisher"`
+	// VRF is the route's VRF: a configured vrfs name, global for
+	// distinguisher 0, or "" when no configured VRF names the RD, which
+	// PeerDistinguisher then still gives. PeerType is the BMP peer type:
+	// global, rd, local or loc-rib. Both are "" on events without a route.
+	VRF           string   `json:"vrf"`
+	PeerType      string   `json:"peer_type"`
+	RIB           string   `json:"rib"`
+	PeerASN       uint32   `json:"peer_asn"`
+	OriginASN     uint32   `json:"origin_asn"`
+	ProtectedASNs []uint32 `json:"protected_asns,omitempty"`
+	OldPosture    string   `json:"old_posture"`
+	NewPosture    string   `json:"new_posture"`
+	ROVState      string   `json:"rov_state"`
+	ASPAState     string   `json:"aspa_state"`
+	CacheName     string   `json:"cache_name"`
 	// GlobalVisibility is present only when the rule includes a
 	// global-correlate action. Existing consumers see no change.
 	GlobalVisibility *external.GlobalVisibilityResult `json:"global_visibility,omitempty"`
@@ -363,6 +371,8 @@ func (a *WebhookAction) buildPayload(event Event) webhookPayload {
 		p.Prefix = event.Route.Prefix.String()
 		p.PeerAddr = event.Route.PeerAddr.String()
 		p.PeerDistinguisher = types.FormatRD(event.Route.PeerDistinguisher)
+		p.VRF = event.VRF
+		p.PeerType = types.PeerTypeName(event.Route.PeerType)
 		p.RIB = event.Route.RIBType.String()
 		p.PeerASN = event.Route.PeerASN
 		p.OriginASN = event.Route.OriginASN()

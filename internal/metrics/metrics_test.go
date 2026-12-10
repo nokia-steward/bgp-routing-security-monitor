@@ -66,7 +66,8 @@ func TestMalformedUpdateSeries(t *testing.T) {
 	}
 }
 
-// raven_routes_total has one series per rib, posture and address family, and
+// raven_routes_total has one series per rib, posture, address family and
+// vrf (global and unnamed with no VRFs configured), and
 // raven_adj_rib_out_routes_total one per posture and family, all at 0 before
 // the first count: a RIB a router has not sent yet shows 0, not nothing.
 func TestRouteGaugesExportedAtZero(t *testing.T) {
@@ -86,7 +87,7 @@ func TestRouteGaugesExportedAtZero(t *testing.T) {
 			count[mf.GetName()]++
 		}
 	}
-	if want := len(RouteRIBs) * len(Postures) * len(AFIs); count["raven_routes_total"] != want {
+	if want := len(RouteRIBs) * len(Postures) * len(AFIs) * len(DefaultVRFLabels); count["raven_routes_total"] != want {
 		t.Errorf("raven_routes_total: %d series, want %d", count["raven_routes_total"], want)
 	}
 	if want := len(Postures) * len(AFIs); count["raven_adj_rib_out_routes_total"] != want {

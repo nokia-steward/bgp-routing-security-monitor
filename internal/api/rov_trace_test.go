@@ -267,11 +267,11 @@ func TestRoutesMatch(t *testing.T) {
 
 // A watch filter matches a route's prefix as a listing does.
 func TestWatchMatch(t *testing.T) {
-	f, err := parseRouteFilter(url.Values{"prefix": {"10.1.0.0/16"}, "match": {"covering"}}, nil)
+	f, err := parseRouteFilter(url.Values{"prefix": {"10.1.0.0/16"}, "match": {"covering"}}, filterEnv{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := parseRouteFilter(url.Values{"prefix": {"10.1.0.0/16"}, "match": {"longer"}}, nil)
+	g, err := parseRouteFilter(url.Values{"prefix": {"10.1.0.0/16"}, "match": {"longer"}}, filterEnv{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -165,11 +165,12 @@ var (
 	// receive (rib adj-rib-in-pre, adj-rib-in-post) and select (loc-rib),
 	// each RIB apart, so that a route reported in two RIBs is never added
 	// up by accident: filter on rib. Adj-RIB-Out routes have their own
-	// gauge. Labels: posture, afi, rib (RouteRIBs).
+	// gauge. Labels: posture, afi, rib (RouteRIBs), vrf (VRFLabels: each
+	// configured VRF name, global and unnamed, so bounded by config).
 	RoutesTotal = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "raven_routes_total",
-		Help: "Number of routes by security posture, address family and RIB (adj-rib-in-pre, adj-rib-in-post, loc-rib).",
-	}, []string{"posture", "afi", "rib"})
+		Help: "Number of routes by security posture, address family, RIB (adj-rib-in-pre, adj-rib-in-post, loc-rib) and VRF (configured names, global, unnamed).",
+	}, []string{"posture", "afi", "rib", "vrf"})
 
 	// ASPA verifications run, on ingest and on revalidation. Labels:
 	// procedure (upstream, downstream), source (default, config-address,
@@ -265,11 +266,12 @@ var (
 
 	// Routes in the route table by RIB, the RIBs raven_routes_total counts,
 	// each apart: sum over the RIBs of the default view (adj-rib-in-pre and
-	// loc-rib) for what route queries return. Label: rib (RouteRIBs).
+	// loc-rib) for what route queries return. Labels: rib (RouteRIBs), vrf
+	// (as raven_routes_total).
 	RouteTableSize = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "raven_route_table_size",
-		Help: "Number of routes in the route table by RIB (adj-rib-in-pre, adj-rib-in-post, loc-rib).",
-	}, []string{"rib"})
+		Help: "Number of routes in the route table by RIB (adj-rib-in-pre, adj-rib-in-post, loc-rib) and VRF (configured names, global, unnamed).",
+	}, []string{"rib", "vrf"})
 
 	// External global-visibility correlations. Labels: source (e.g.
 	// "ripestat"), result (match, divergent, local_only, inconclusive).
@@ -326,6 +328,10 @@ var (
 	// raven_routes_total and raven_adj_rib_out_routes_total.
 	Postures = []string{"secured", "origin-only", "path-suspect", "path-only", "unverified", "origin-invalid"}
 	AFIs     = []string{"ipv4", "ipv6"}
+	// DefaultVRFLabels are the vrf label values that exist with no VRFs
+	// configured: global (distinguisher 0) and unnamed (every RD no
+	// configured VRF names). InitVRFs adds the configured names.
+	DefaultVRFLabels = []string{"global", "unnamed"}
 )
 
 const (
@@ -399,14 +405,27 @@ func init() {
 			RevalidationRoutesTotal.WithLabelValues(mode, result)
 		}
 	}
-	for _, rib := range RouteRIBs {
-		RouteTableSize.WithLabelValues(rib)
-	}
 	for _, posture := range Postures {
 		for _, afi := range AFIs {
 			AdjRIBOutRoutesTotal.WithLabelValues(posture, afi)
-			for _, rib := range RouteRIBs {
-				RoutesTotal.WithLabelValues(posture, afi, rib)
+		}
+	}
+	InitVRFs(DefaultVRFLabels)
+}
+
+// InitVRFs creates the route count series of each vrf label value in vrfs
+// at 0: raven serve calls it with every configured VRF name, global and
+// unnamed.
+func InitVRFs(vrfs []string) {
+	for _, vrf := range vrfs {
+		for _, rib := range RouteRIBs {
+			RouteTableSize.WithLabelValues(rib, vrf)
+		}
+		for _, posture := range Postures {
+			for _, afi := range AFIs {
+				for _, rib := range RouteRIBs {
+					RoutesTotal.WithLabelValues(posture, afi, rib, vrf)
+				}
 			}
 		}
 	}

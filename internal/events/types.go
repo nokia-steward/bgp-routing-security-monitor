@@ -122,6 +122,10 @@ type Event struct {
 	Type      EventType
 	// Route is the BGP route associated with this event. Nil for CacheUnhealthy events.
 	Route *types.Route
+	// VRF is Route's VRF name: a configured vrfs name, global for
+	// distinguisher 0, or "" when no configured VRF names its RD. Set by
+	// raven serve when it emits a route event; empty without a route.
+	VRF string
 	// OldPosture is the security posture before the change; empty for EventTypeNewRoute.
 	OldPosture types.SecurityPosture
 	// NewPosture is the current security posture after validation.

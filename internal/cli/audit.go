@@ -31,7 +31,7 @@ peer address, the monitored router's address.
 				return fmt.Errorf("--router is required")
 			}
 
-			params := url.Values{"router": {router}, "rib": {rib}}
+			params := scopeParams(cmd, url.Values{"router": {router}, "rib": {rib}})
 			resp, err := apiGet(*addr, "/api/v1/audit", params)
 			if err != nil {
 				return fmt.Errorf("audit: %w", err)
@@ -72,6 +72,7 @@ peer address, the monitored router's address.
 	cmd.Flags().StringVar(&rib, "rib", "adj-rib-in-pre",
 		"RIB to audit: adj-rib-in-pre (or pre-policy), adj-rib-in-post (or post-policy), loc-rib, adj-rib-out-pre or adj-rib-out-post")
 	cmd.Flags().StringVar(&format, "format", "table", "Output format: table|json|markdown")
+	addScopeFlags(cmd)
 
 	return cmd
 }

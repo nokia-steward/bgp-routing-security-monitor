@@ -55,6 +55,11 @@ type Listener struct {
 	// malformedWarn rate-limits the WARN for malformed UPDATEs.
 	malformedWarn warnLimiter
 
+	// onInitiation, if set, is called with a router's address after its
+	// Initiation has been recorded (RouterName returns the new sysName).
+	// raven serve drops the router's cached VRF names with it.
+	onInitiation func(netip.Addr)
+
 	// testBeforeSend, nil in production, runs in emitFrom with the
 	// session's send lock held, just before the send.
 	testBeforeSend func(*bmpSession, types.IngestEvent)
@@ -81,6 +86,22 @@ type bmpSession struct {
 	mu      sync.Mutex
 	retired bool
 	ended   bool // its session-end withdrawal has been sent
+
+	// vrf is what the session's route monitoring has shown of its
+	// instances, for the VRF-split warning (noteInstance). Only the
+	// session's own goroutine touches it.
+	vrf sessionInstances
+}
+
+// sessionInstances is what one session's route monitoring has shown of the
+// peer instances it reports: the first non-zero Loc-RIB distinguisher,
+// whether any global-instance (distinguisher 0) Adj-RIB-In route came, and
+// whether any RD-instance peer did.
+type sessionInstances struct {
+	locRIBRD    uint64
+	globalAdjIn bool
+	rdPeer      bool
+	warned      bool
 }
 
 // retire stops a superseded session from emitting any further routes or
@@ -521,6 +542,9 @@ func (l *Listener) processMessage(
 		l.routerMu.Lock()
 		l.routers[routerAddr] = routerInfo{sysName: sysName, name: init.SysName, session: sess.id}
 		l.routerMu.Unlock()
+		if l.onInitiation != nil {
+			l.onInitiation(routerAddr)
+		}
 		metrics.BMPSessionState.WithLabelValues(sysName).Set(1)
 		log.Info("BMP initiation", "sysName", sysName, "sysDescr", init.SysDescr)
 
@@ -645,6 +669,9 @@ func (l *Listener) processMessage(
 		if rm.PerPeer.IsLocRIB() && len(routes)+len(withdrawals) > 0 {
 			l.registerLocRIB(log, sess, sysName, key, rm.PerPeer)
 		}
+		if len(routes) > 0 {
+			noteInstance(log, &sess.vrf, rm.PerPeer)
+		}
 		// A per-peer header timestamp of 0 means the router gave none (RFC
 		// 7854 §4.2); stamp RAVEN's receive time instead.
 		now := time.Now()
@@ -692,6 +719,42 @@ func (l *Listener) processMessage(
 
 // bmpNoTimestamp is a per-peer header timestamp of zero: none given.
 var bmpNoTimestamp = time.Unix(0, 0)
+
+// SetInitiationHook sets a function called with a router's address each
+// time its BMP Initiation has been recorded. Set it before Start.
+func (l *Listener) SetInitiationHook(f func(netip.Addr)) { l.onInitiation = f }
+
+// noteInstance records the peer instance of a route monitoring message that
+// carried routes in s, and logs a WARN, once per session, when the session
+// shows the pattern of a router that reports a VRF's BGP peers as global
+// instance: a Loc-RIB instance with a non-zero distinguisher (a VRF's
+// Loc-RIB) and global-instance Adj-RIB-In routes, with no RD-instance peer
+// at all. FRR 10.2.5 does this: its per-peer header carries the VRF's RD
+// for a Loc-RIB instance only, and peer type global with distinguisher 0
+// for every BGP peer, a VRF's included, so RAVEN counts that VRF's
+// Adj-RIB-In routes in global. A router that sends RD-instance peers
+// (RFC 7854 peer type 1) splits them correctly and is not warned about.
+func noteInstance(log *slog.Logger, s *sessionInstances, pph BMPPerPeerHeader) {
+	switch {
+	case pph.IsLocRIB():
+		if rd := pph.Distinguisher(); rd != 0 && s.locRIBRD == 0 {
+			s.locRIBRD = rd
+		}
+	case pph.PeerType == types.PeerTypeRD:
+		s.rdPeer = true
+	case pph.PeerType == types.PeerTypeGlobal && !pph.IsAdjRIBOut():
+		s.globalAdjIn = true
+	}
+	if s.warned || s.rdPeer || s.locRIBRD == 0 || !s.globalAdjIn {
+		return
+	}
+	s.warned = true
+	log.Warn("BMP session sends a VRF Loc-RIB but only global-instance Adj-RIB-In peers: "+
+		"if this router reports its VRF peers as global instance (FRR 10.2.5 does), "+
+		"their Adj-RIB-In routes are counted in the global table (vrf global), not in their VRF; "+
+		"monitor VRFs through their Loc-RIB on such routers",
+		"loc_rib_distinguisher", types.FormatRD(s.locRIBRD))
+}
 
 // registerLocRIB records a Loc-RIB instance that sends routes or withdrawals
 // with no Peer Up from this session before them, as FRR 10.2 does, or after

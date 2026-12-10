@@ -21,6 +21,13 @@ type names struct{}
 func (names) CacheID(o store.Owner) string {
 	return map[store.Owner]string{1: "rpki-a:3323", 2: "rpki-b:3323"}[o]
 }
+func (names) VRFName(_ netip.Addr, rd uint64) string {
+	if rd == 0 {
+		return "global"
+	}
+	return ""
+}
+
 func (names) RouterName(r netip.Addr) string {
 	return map[netip.Addr]string{edge: "edge", upstream: "upstream"}[r]
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/api"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/buildinfo"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/config"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/scope"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/server"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
 )
@@ -103,7 +104,7 @@ var statusCmd = &cobra.Command{
 	Short: "Show BMP peer states, RTR cache health, and system status",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		addr, _ := cmd.Flags().GetString("address")
-		resp, err := apiGet(addr, "/api/v1/status", routerParam(cmd))
+		resp, err := apiGet(addr, "/api/v1/status", scopeParams(cmd, routerParam(cmd)))
 		if err != nil {
 			return err
 		}
@@ -122,6 +123,7 @@ var statusCmd = &cobra.Command{
 				DefaultView []string          `json:"default_view"`
 				ByPosture   map[string]uint64 `json:"by_posture"`
 				ByRIB       map[string]uint64 `json:"by_rib"`
+				ByVRF       map[string]uint64 `json:"by_vrf"`
 			} `json:"route_table"`
 		}
 		if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
@@ -131,15 +133,17 @@ var statusCmd = &cobra.Command{
 		fmt.Printf("RAVEN %s  uptime %s\n\n", status.Version, status.Uptime)
 		printRouteTable(os.Stdout, status.RouteTable.TotalRoutes, status.RouteTable.DefaultView,
 			status.RouteTable.ByPosture, status.RouteTable.ByRIB)
+		printByVRF(os.Stdout, status.RouteTable.ByVRF)
 
 		fmt.Printf("\nRPKI: %d VRPs (serial %d)\n", status.RTR.VRPCount, status.RTR.Serial)
 
 		fmt.Printf("\nBMP Peers: %d\n", len(status.BMP))
 		tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		out := anyOutbound(status.BMP)
-		fmt.Fprintf(tw, "  ROUTER\tPEER\tTYPE\tASN\tSTATE\tROUTES%s\n", outHeader(out))
+		fmt.Fprintf(tw, "  ROUTER\tVRF\tPEER\tTYPE\tASN\tSTATE\tROUTES%s\n", outHeader(out))
 		for _, p := range status.BMP {
-			fmt.Fprintf(tw, "  %s\t%s\t%s\t%d\t%s\t%d%s\n", p.router(), p.peer(), p.PeerType, p.ASN, p.State, p.RouteCount, p.outCell(out))
+			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%d\t%s\t%d%s\n", p.router(), p.vrf(), p.peer(), p.PeerType, p.ASN, p.State,
+				p.RouteCount, p.outCell(out))
 		}
 		tw.Flush()
 		return nil
@@ -198,6 +202,7 @@ func inOrder(order []string, m map[string]uint64) []string {
 type peerRow struct {
 	Router            string            `json:"router"`
 	RouterName        string            `json:"router_name"`
+	VRF               string            `json:"vrf"`
 	PeerDistinguisher string            `json:"peer_distinguisher"`
 	PeerType          string            `json:"peer_type"`
 	TableName         string            `json:"table_name"`
@@ -269,20 +274,19 @@ func (p peerRow) outCell(show bool) string {
 // router is the ROUTER column: the router's sysName, or its address.
 func (p peerRow) router() string { return routerLabel(p.Router, p.RouterName) }
 
-// peer is the PEER column: the address, with the VRF's RD for a peer that
-// is not in the global instance. A Loc-RIB instance has the zero address;
-// it shows as loc-rib, with the RD for a VRF instance (its VRF/Table Name is
-// in the API's table_name).
+// peer is the PEER column: the address. A Loc-RIB instance has the zero
+// address; it shows as loc-rib (its VRF/Table Name is in the API's
+// table_name). The instance is in the VRF column.
 func (p peerRow) peer() string {
-	s := p.Addr
 	if p.PeerType == "loc-rib" {
-		s = "loc-rib"
+		return "loc-rib"
 	}
-	if p.PeerDistinguisher != "" {
-		return s + " rd " + p.PeerDistinguisher
-	}
-	return s
+	return p.Addr
 }
+
+// vrf is the VRF column: the VRF name, or the raw RD when no configured VRF
+// names it.
+func (p peerRow) vrf() string { return scope.DisplayVRF(p.VRF, p.PeerDistinguisher) }
 
 func routerLabel(addr, name string) string {
 	if name != "" {
@@ -304,7 +308,7 @@ var peersCmd = &cobra.Command{
 	Short: "List all BMP peers with session metadata",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		addr, _ := cmd.Flags().GetString("address")
-		resp, err := apiGet(addr, "/api/v1/peers", routerParam(cmd))
+		resp, err := apiGet(addr, "/api/v1/peers", scopeParams(cmd, routerParam(cmd)))
 		if err != nil {
 			return err
 		}
@@ -318,10 +322,10 @@ var peersCmd = &cobra.Command{
 		tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		out := anyOutbound(peers)
 		bad := anyMalformed(peers)
-		fmt.Fprintf(tw, "ROUTER\tPEER\tTYPE\tASN\tROUTER ID\tSTATE\tROUTES%s\tUP SINCE%s\n", outHeader(out), malformedHeader(bad))
+		fmt.Fprintf(tw, "ROUTER\tVRF\tPEER\tTYPE\tASN\tROUTER ID\tSTATE\tROUTES%s\tUP SINCE%s\n", outHeader(out), malformedHeader(bad))
 		for _, p := range peers {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\t%d%s\t%s%s\n",
-				p.router(), p.peer(), p.PeerType, p.ASN, p.RouterID, p.State, p.RouteCount, p.outCell(out), p.UpSince,
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\t%s\t%d%s\t%s%s\n",
+				p.router(), p.vrf(), p.peer(), p.PeerType, p.ASN, p.RouterID, p.State, p.RouteCount, p.outCell(out), p.UpSince,
 				p.malformedCell(bad))
 		}
 		tw.Flush()
@@ -369,6 +373,7 @@ var routesCmd = &cobra.Command{
 		if v, _ := cmd.Flags().GetString("rib"); v != "" {
 			params.Set("rib", v)
 		}
+		params = scopeParams(cmd, params)
 		limit, _ := cmd.Flags().GetInt("limit")
 		if limit < 0 {
 			return fmt.Errorf("--limit %d: want 0 (every route) or more", limit)
@@ -508,6 +513,7 @@ type routeRow struct {
 	Prefix            string `json:"prefix"`
 	Router            string `json:"router"`
 	RouterName        string `json:"router_name"`
+	VRF               string `json:"vrf"`
 	PeerAddr          string `json:"peer"`
 	PeerDistinguisher string `json:"peer_distinguisher"`
 	PeerType          string `json:"peer_type"`
@@ -542,7 +548,9 @@ func (r routeRow) vrp() string {
 }
 
 // printRoutes writes the raven routes table; wide adds the deciding VRP and
-// the ASPA procedure, its source and the failing hop.
+// the ASPA procedure, its source and the failing hop. The VRF column is the
+// VRF name, or the raw RD when no configured VRF names the instance (a named
+// VRF's RD is in --format json's peer_distinguisher).
 func printRoutes(out io.Writer, routes []routeRow, wide bool) {
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	prefixes := make([]string, len(routes))
@@ -550,7 +558,7 @@ func printRoutes(out io.Writer, routes []routeRow, wide bool) {
 		prefixes[i] = r.Prefix
 	}
 	pw := prefixColWidth(prefixes)
-	fmt.Fprintf(tw, "%-*s\tROUTER\tPEER\tRIB\tORIGIN\tROV\tASPA\tPOSTURE", pw, "PREFIX")
+	fmt.Fprintf(tw, "%-*s\tROUTER\tVRF\tPEER\tRIB\tORIGIN\tROV\tASPA\tPOSTURE", pw, "PREFIX")
 	if wide {
 		fmt.Fprint(tw, "\tVRP\tASPA PROCEDURE\tPROCEDURE SOURCE\tFAILING HOP")
 	}
@@ -565,14 +573,12 @@ func printRoutes(out io.Writer, routes []routeRow, wide bool) {
 		if r.PeerType == "loc-rib" {
 			peer = "-"
 		}
-		if r.PeerDistinguisher != "" {
-			peer += " rd " + r.PeerDistinguisher
-		}
 		if r.PathID != 0 {
 			peer = fmt.Sprintf("%s path %d", peer, r.PathID)
 		}
-		fmt.Fprintf(tw, "%-*s\t%s\t%s\t%s\t%s\t%s\t%s\t%s",
-			pw, r.Prefix, routerLabel(r.Router, r.RouterName), peer, r.RIB, origin, r.ROV, r.ASPA, r.Posture)
+		fmt.Fprintf(tw, "%-*s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s",
+			pw, r.Prefix, routerLabel(r.Router, r.RouterName), scope.DisplayVRF(r.VRF, r.PeerDistinguisher), peer,
+			r.RIB, origin, r.ROV, r.ASPA, r.Posture)
 		if wide {
 			hop := "-"
 			if h := r.ASPAFailingHop; h != nil {
@@ -691,18 +697,21 @@ func init() {
 
 	// status and peers flags: --router limits the peers listed. Status
 	// totals stay daemon-wide.
-	statusCmd.Flags().String("router", "", "show only this monitored router's peers: its address or BMP sysName")
-	peersCmd.Flags().String("router", "", "show only this monitored router's peers: its address or BMP sysName")
+	statusCmd.Flags().String("router", "", "show only this monitored router's peers: "+routerFlagText)
+	peersCmd.Flags().String("router", "", "show only this monitored router's peers: "+routerFlagText)
+	addScopeFlags(statusCmd)
+	addScopeFlags(peersCmd)
 
 	// routes flags
 	routesCmd.Flags().String("prefix", "", "filter by prefix (e.g. 1.0.0.0/24)")
 	routesCmd.Flags().String("match", "exact", "how --prefix matches: exact, covering (the prefix and every less specific) or longer (the prefix and every more specific)")
 	routesCmd.Flags().Uint32("origin-asn", 0, "filter by origin ASN")
-	routesCmd.Flags().String("peer", "", "filter by BMP peer address")
+	routesCmd.Flags().String("peer", "", "filter by BMP peer address or CIDR")
 	routesCmd.Flags().String("posture", "", "filter by security posture")
 	routesCmd.Flags().String("afi", "", afiFlagHelp)
-	routesCmd.Flags().String("router", "", "filter by monitored router: its address or BMP sysName")
+	routesCmd.Flags().String("router", "", "filter by monitored router: "+routerFlagText)
 	routesCmd.Flags().String("rib", "", ribFlagHelp)
+	addScopeFlags(routesCmd)
 	routesCmd.Flags().Int("limit", 0, "list at most this many routes, in prefix order; 0 lists them all")
 	routesCmd.Flags().String("after", "", "list the routes after this cursor, which a page with more routes after it names on stderr")
 	routesCmd.Flags().String("format", "table", "output format: table, wide, json")

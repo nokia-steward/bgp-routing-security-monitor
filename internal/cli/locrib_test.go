@@ -46,8 +46,9 @@ func TestStatusRouteTableOrder(t *testing.T) {
 }
 
 // raven peers and raven status show a Loc-RIB instance, whose address is
-// zero, as loc-rib (with the RD of a VRF instance, not its table name), and
-// every peer's type.
+// zero, as loc-rib, its VRF (the raw RD of a VRF instance no configured VRF
+// names, not its table name; global for a daemon that sends neither vrf nor
+// RD), and every peer's type.
 func TestPeersShowLocRIB(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `[
@@ -58,9 +59,9 @@ func TestPeersShowLocRIB(t *testing.T) {
 	defer srv.Close()
 	out := runCLI(t, srv, "peers")
 	for _, want := range [][]string{
-		{"rr1", "loc-rib", "loc-rib", "65000"},
-		{"rr1", "loc-rib", "rd", "65000L:1", "loc-rib", "65000"},
-		{"rr2", "10.0.12.1", "global", "65000"},
+		{"rr1", "global", "loc-rib", "loc-rib", "65000"},
+		{"rr1", "65000L:1", "loc-rib", "loc-rib", "65000"},
+		{"rr2", "global", "10.0.12.1", "global", "65000"},
 	} {
 		found := false
 		for _, line := range strings.Split(out, "\n") {
@@ -84,7 +85,7 @@ func TestRoutesShowRIB(t *testing.T) {
 	}))
 	defer srv.Close()
 	out := runCLI(t, srv, "routes")
-	for _, want := range []string{"1.1.1.0/24 192.0.2.1 - loc-rib AS13335", "1.1.1.0/24 192.0.2.2 10.0.12.1 adj-rib-in-pre AS13335"} {
+	for _, want := range []string{"1.1.1.0/24 192.0.2.1 global - loc-rib AS13335", "1.1.1.0/24 192.0.2.2 global 10.0.12.1 adj-rib-in-pre AS13335"} {
 		if !strings.Contains(strings.Join(strings.Fields(out), " "), want) {
 			t.Errorf("no %q in:\n%s", want, out)
 		}

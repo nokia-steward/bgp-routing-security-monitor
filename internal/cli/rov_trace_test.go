@@ -65,7 +65,7 @@ func TestRoutesWideVRPColumn(t *testing.T) {
 		t.Fatalf("wide output:\n%s", wide)
 	}
 	header, row := strings.Fields(lines[0]), lines[1]
-	if header[8] != "VRP" {
+	if header[9] != "VRP" {
 		t.Errorf("header %q: want VRP after POSTURE", lines[0])
 	}
 	if !strings.Contains(row, "Invalid") || !strings.Contains(row, "  94.177.129.0/24-24 AS202744  ") {
@@ -78,8 +78,8 @@ func TestRoutesWideVRPColumn(t *testing.T) {
 		t.Fatalf("not-found output:\n%s", nf)
 	}
 	// The VRP column is the one after POSTURE.
-	if f := strings.Fields(lines[1]); f[8] != "-" {
-		t.Errorf("not-found VRP column %q, want -: %q", f[8], lines[1])
+	if f := strings.Fields(lines[1]); f[9] != "-" {
+		t.Errorf("not-found VRP column %q, want -: %q", f[9], lines[1])
 	}
 
 	table := runCLI(t, srv, "routes", "--prefix", "94.177.129.126/32", "--format", "table")

@@ -67,7 +67,7 @@ func TestAuditRIBParameter(t *testing.T) {
 			Prefix: netip.MustParsePrefix(p), RIBType: types.LocRIB})
 	}
 	mux := http.NewServeMux()
-	NewAuditHandler(table).RegisterRoutes(mux)
+	NewAuditHandler(table, nil).RegisterRoutes(mux)
 	get := func(q string) (int, audit.RouterAuditReport) {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/audit?"+q, nil))

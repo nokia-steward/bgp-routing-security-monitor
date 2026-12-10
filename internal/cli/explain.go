@@ -51,6 +51,7 @@ a stored annotation that differs (revalidation pending) is shown.`,
 					params.Set(k, v)
 				}
 			}
+			params = scopeParams(cmd, params)
 			resp, err := apiGet(*addr, "/api/v1/routes/explain", params)
 			if err != nil {
 				return err
@@ -87,8 +88,9 @@ a stored annotation that differs (revalidation pending) is shown.`,
 	}
 	cmd.Flags().StringVar(&prefix, "prefix", "", "prefix to explain, matched exactly (required)")
 	cmd.Flags().StringVar(&peer, "peer", "", "only routes from this BMP peer address")
-	cmd.Flags().StringVar(&router, "router", "", "only routes from this monitored router: its address or BMP sysName")
+	cmd.Flags().StringVar(&router, "router", "", "only routes from this monitored router: "+routerFlagText)
 	cmd.Flags().StringVar(&rib, "rib", "", ribFlagHelp)
+	addScopeFlags(cmd)
 	cmd.Flags().StringVar(&format, "format", "table", "output format: table or json")
 	return cmd
 }
@@ -130,10 +132,22 @@ func renderRoute(w io.Writer, e explain.Explanation, at time.Time) {
 		router = fmt.Sprintf("%s (%s)", rt.RouterName, rt.Router)
 	}
 	peer := fmt.Sprintf("%s (AS%d)", rt.PeerAddr, rt.PeerASN)
-	if rt.PeerDistinguisher != "" {
-		peer += " rd " + rt.PeerDistinguisher
+	if rt.PeerType == "loc-rib" {
+		peer = fmt.Sprintf("- (AS%d)", rt.PeerASN)
 	}
-	fmt.Fprintf(w, "%s   peer %s   router %s   %s\n", rt.Prefix, peer, router, rt.RIB)
+	// The instance: its VRF name, with the RD when it has one, or the raw
+	// RD when no configured VRF names it. Nothing from a daemon that sends
+	// neither (a global route before the vrf field).
+	var vrf string
+	switch {
+	case rt.VRF != "" && rt.PeerDistinguisher != "":
+		vrf = fmt.Sprintf("   vrf %s (rd %s)", rt.VRF, rt.PeerDistinguisher)
+	case rt.VRF != "":
+		vrf = "   vrf " + rt.VRF
+	case rt.PeerDistinguisher != "":
+		vrf = "   rd " + rt.PeerDistinguisher
+	}
+	fmt.Fprintf(w, "%s%s   peer %s   router %s   %s\n", rt.Prefix, vrf, peer, router, rt.RIB)
 	line := fmt.Sprintf("  AS_PATH %s   origin AS%d   next hop %s", asPath(rt.ASPath), rt.OriginASN, rt.NextHop)
 	if rt.Timestamp != "" {
 		line += "   received " + rt.Timestamp

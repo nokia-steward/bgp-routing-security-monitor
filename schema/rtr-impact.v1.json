@@ -649,6 +649,19 @@
                 "type": "string",
                 "description": "Its BMP sysName."
               },
+              "vrf": {
+                "type": "string",
+                "description": "The peer instance's VRF: a configured vrfs name, global for distinguisher 0, or empty when no configured VRF names its RD (peer_distinguisher then gives it)."
+              },
+              "peer_distinguisher": {
+                "type": "string",
+                "description": "The peer instance's RD; omitted for distinguisher 0."
+              },
+              "peer_type": {
+                "type": "string",
+                "enum": ["global", "rd", "local", "loc-rib"],
+                "description": "BMP peer type."
+              },
               "peer": {
                 "type": "string",
                 "description": "Peer address."
@@ -681,6 +694,8 @@
             },
             "required": [
               "router",
+              "vrf",
+              "peer_type",
               "peer",
               "peer_asn",
               "routes_changed",
@@ -689,7 +704,27 @@
             ],
             "additionalProperties": false
           },
-          "description": "Top routers and peers by routes changed."
+          "description": "Top peers by routes changed; one peer is one address on one router in one instance (RD). With the vrf filter, only those VRFs' peers."
+        },
+        "by_vrf": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "vrf": {
+                "type": "string",
+                "description": "A configured VRF name, global, or unnamed (every RD no configured VRF names)."
+              },
+              "routes": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Routes changed."
+              }
+            },
+            "required": ["vrf", "routes"],
+            "additionalProperties": false
+          },
+          "description": "Routes changed per VRF, every VRF with any, most first. Bounded by the vrfs config."
         },
         "top_prefixes": {
           "type": "array",
@@ -770,6 +805,7 @@
         "transitions",
         "top_vrps",
         "by_peer",
+        "by_vrf",
         "top_prefixes",
         "top_origin_asns",
         "lists_truncated",

@@ -177,12 +177,12 @@ func TestRoutesTotalRIBLabel(t *testing.T) {
 	for _, rib := range metrics.RouteRIBs {
 		for _, posture := range metrics.Postures {
 			for _, afi := range metrics.AFIs {
-				if !gaugeExists(t, "raven_routes_total", map[string]string{"posture": posture, "afi": afi, "rib": rib}) {
+				if !gaugeExists(t, "raven_routes_total", map[string]string{"posture": posture, "afi": afi, "rib": rib, "vrf": "global"}) {
 					t.Errorf("raven_routes_total{posture=%q,afi=%q,rib=%q} not created at 0", posture, afi, rib)
 				}
 			}
 		}
-		if !gaugeExists(t, "raven_route_table_size", map[string]string{"rib": rib}) {
+		if !gaugeExists(t, "raven_route_table_size", map[string]string{"rib": rib, "vrf": "global"}) {
 			t.Errorf("raven_route_table_size{rib=%q} not created at 0", rib)
 		}
 	}
@@ -204,7 +204,7 @@ func TestRoutesTotalRIBLabel(t *testing.T) {
 	}
 	s.updateRouteMetrics()
 	label := func(rib string) map[string]string {
-		return map[string]string{"posture": "unverified", "afi": "ipv4", "rib": rib}
+		return map[string]string{"posture": "unverified", "afi": "ipv4", "rib": rib, "vrf": "global"}
 	}
 	for rib, want := range map[string]float64{"loc-rib": 2, "adj-rib-in-pre": 1, "adj-rib-in-post": 1} {
 		if got := gaugeValue(t, "raven_routes_total", label(rib)); got != want {
@@ -218,11 +218,11 @@ func TestRoutesTotalRIBLabel(t *testing.T) {
 		t.Errorf("raven_adj_rib_out_routes_total = %v, want 1", got)
 	}
 	for rib, want := range map[string]float64{"loc-rib": 2, "adj-rib-in-pre": 1, "adj-rib-in-post": 1} {
-		if got := gaugeValue(t, "raven_route_table_size", map[string]string{"rib": rib}); got != want {
+		if got := gaugeValue(t, "raven_route_table_size", map[string]string{"rib": rib, "vrf": "global"}); got != want {
 			t.Errorf("raven_route_table_size{rib=%q} = %v, want %v", rib, got, want)
 		}
 	}
-	if gaugeExists(t, "raven_route_table_size", map[string]string{"rib": "adj-rib-out-pre"}) {
+	if gaugeExists(t, "raven_route_table_size", map[string]string{"rib": "adj-rib-out-pre", "vrf": "global"}) {
 		t.Error("raven_route_table_size has an adj-rib-out-pre series")
 	}
 	if gaugeExists(t, "raven_route_table_size", nil) {

@@ -11,6 +11,8 @@ import (
 
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
+
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/scope"
 )
 
 // Config is the top-level RAVEN configuration, mapping 1:1 to raven.yaml.
@@ -25,6 +27,25 @@ type Config struct {
 	Persistence PersistenceConfig `mapstructure:"persistence"`
 	External    ExternalConfig    `mapstructure:"external"`
 	Debug       DebugConfig       `mapstructure:"debug"`
+	// VRFs names VRFs by route distinguisher, in order: the first entry
+	// whose RDs (and routers, if given) match names an instance. See
+	// VRFConfig.
+	VRFs []VRFConfig `mapstructure:"vrfs"`
+}
+
+// VRFConfig names a VRF: the BMP peer instances (and Loc-RIB instances)
+// whose Peer Distinguisher matches one of RDs, on the routers given. The
+// name global is reserved for distinguisher 0, and unnamed for every RD no
+// entry names; neither can be defined.
+type VRFConfig struct {
+	Name string `mapstructure:"name"`
+	// RDs are route distinguishers as types.FormatRD prints them (ASN:n,
+	// IPv4:n, ASNL:n), or patterns with * and ? after the colon only.
+	RDs []string `mapstructure:"rds"`
+	// Routers, if given, limits the entry to these monitored routers: an
+	// address or CIDR, or a BMP sysName glob, which applies once the
+	// router's Initiation has been seen.
+	Routers []string `mapstructure:"routers"`
 }
 
 // DebugConfig holds operator diagnostics. Everything here defaults to off.
@@ -591,6 +612,10 @@ func validate(cfg *Config) error {
 		return err
 	}
 
+	if err := validateVRFs(cfg.VRFs); err != nil {
+		return err
+	}
+
 	// ASPA AS_SET behavior must be valid
 	switch cfg.Validation.ASPAASSetBehavior {
 	case "unverifiable", "best-effort", "":
@@ -620,6 +645,31 @@ func validate(cfg *Config) error {
 		}
 	}
 
+	return nil
+}
+
+// validateVRFs checks each vrfs entry: a valid, unreserved, unique name, at
+// least one RD, and well-formed RDs, RD patterns and routers.
+func validateVRFs(vrfs []VRFConfig) error {
+	seen := make(map[string]bool, len(vrfs))
+	for i, v := range vrfs {
+		if err := scope.ValidVRFName(v.Name); err != nil {
+			return fmt.Errorf("vrfs[%d]: %w", i, err)
+		}
+		if v.Name == scope.VRFGlobal || v.Name == scope.VRFUnnamed {
+			return fmt.Errorf("vrfs[%d]: the VRF name %q is reserved: global is distinguisher 0, unnamed every RD no entry names", i, v.Name)
+		}
+		if seen[v.Name] {
+			return fmt.Errorf("vrfs[%d]: duplicate VRF name %q", i, v.Name)
+		}
+		seen[v.Name] = true
+		if len(v.RDs) == 0 {
+			return fmt.Errorf("vrfs[%d] (%s): rds must list at least one RD", i, v.Name)
+		}
+		if _, err := scope.Parse(scope.Config{RDs: v.RDs, Routers: v.Routers}); err != nil {
+			return fmt.Errorf("vrfs[%d] (%s): %w", i, v.Name, err)
+		}
+	}
 	return nil
 }
 
