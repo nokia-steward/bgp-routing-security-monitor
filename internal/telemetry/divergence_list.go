@@ -107,69 +107,110 @@ func compareItems(a, b *ccItem) int {
 	return compareVRPKeys(a.vrp, b.vrp)
 }
 
-// differencesLocked returns every difference attributed to m, sorted by
-// kind and then by item.
-func (c *CrossCache) differencesLocked(m *CrossCacheMember, all uint64, settle time.Duration, now time.Time) []ccItem {
-	var items []ccItem
-	c.eachDifferenceLocked(m, all, settle, now, true, func(it *ccItem) { items = append(items, *it) })
+// keeper keeps, of the differences handed to add, at most max of each kind
+// (all of them with max 0): the first in order, in a heap of each kind
+// with its largest item on top. It counts every one it is handed, by kind
+// and settled or not. A cache with a million differences then costs the
+// comparison's lock one pass over them, not a million items to sort.
+type keeper struct {
+	max      int
+	all      []ccItem   // max 0
+	kept     [][]ccItem // by kind
+	perKind  []int
+	nSettled []int
+}
+
+func newKeeper(max int) *keeper {
+	n := len(DivergenceKinds)
+	return &keeper{max: max, kept: make([][]ccItem, n), perKind: make([]int, n), nSettled: make([]int, n)}
+}
+
+// add counts it, and keeps a copy of it while it is among the first max of
+// its kind.
+func (k *keeper) add(it *ccItem) {
+	o := it.order
+	k.perKind[o]++
+	if it.settled {
+		k.nSettled[o]++
+	}
+	switch h := k.kept[o]; {
+	case k.max <= 0:
+		k.all = append(k.all, *it)
+	case len(h) < k.max:
+		k.kept[o] = append(h, *it)
+		siftUp(k.kept[o], len(h))
+	case compareItems(it, &h[0]) < 0:
+		h[0] = *it
+		siftDown(h, 0)
+	}
+}
+
+// items returns at most max of the items handed to add (all of them with
+// max 0), sorted by kind and then by item. Past max they are taken from
+// each kind in turn, as pickSamples takes a record's samples, so that a
+// flood of one kind does not crowd out the others; within a kind they are
+// the first in order. Call it once: it takes the heaps apart.
+func (k *keeper) items() []ccItem {
+	items := k.all
+	if k.max > 0 {
+		total := 0
+		for _, n := range k.perKind {
+			total += n
+		}
+		items = make([]ccItem, 0, min(total, k.max))
+		quota := turns(k.perKind, k.max)
+		for o, h := range k.kept {
+			for len(h) > quota[o] { // the largest out
+				h[0] = h[len(h)-1]
+				h = h[:len(h)-1]
+				siftDown(h, 0)
+			}
+			items = append(items, h...)
+		}
+	}
 	slices.SortFunc(items, func(a, b ccItem) int { return compareItems(&a, &b) })
 	return items
 }
 
-// cappedDifferencesLocked counts every difference attributed to m, by kind
-// and settled or not, and returns at most max of them (all with max 0),
-// sorted as differencesLocked sorts them, and how many there are in all.
-// Past max, the items are taken from each kind in turn, as pickSamples
-// takes a record's samples, so that a flood of one kind does not crowd out
-// the others; within a kind they are the first in order. It takes one pass
-// over the differences, holding at most max items of each kind (a heap of
-// the first so far), so a cache with a million differences costs the
-// comparison's lock one pass over them, not a million items to sort.
-func (c *CrossCache) cappedDifferencesLocked(m *CrossCacheMember, all uint64, settle time.Duration, now time.Time, max int) (items []ccItem, counts, settling map[string]int, total int) {
-	nKinds := len(DivergenceKinds)
-	perKind, settled := make([]int, nKinds), make([]int, nKinds)
-	kept := make([][]ccItem, nKinds)
-	c.eachDifferenceLocked(m, all, settle, now, true, func(it *ccItem) {
-		k := it.order
-		perKind[k]++
-		if it.settled {
-			settled[k]++
-		}
-		switch h := kept[k]; {
-		case max <= 0:
-			items = append(items, *it)
-		case len(h) < max:
-			kept[k] = append(h, *it)
-			siftUp(kept[k], len(h))
-		case compareItems(it, &h[0]) < 0:
-			h[0] = *it
-			siftDown(h, 0)
-		}
-	})
+// counts returns how many items add was handed, by kind, settled (counts)
+// and not (settling), and in all.
+func (k *keeper) counts() (counts, settling map[string]int, total int) {
 	counts, settling = map[string]int{}, map[string]int{}
-	for k, n := range perKind {
+	for o, n := range k.perKind {
 		total += n
-		if settled[k] > 0 {
-			counts[DivergenceKinds[k]] = settled[k]
+		if k.nSettled[o] > 0 {
+			counts[DivergenceKinds[o]] = k.nSettled[o]
 		}
-		if n > settled[k] {
-			settling[DivergenceKinds[k]] = n - settled[k]
+		if n > k.nSettled[o] {
+			settling[DivergenceKinds[o]] = n - k.nSettled[o]
 		}
 	}
-	if max > 0 {
-		items = make([]ccItem, 0, min(total, max))
+	return counts, settling, total
+}
+
+// episodeLocked works out, in one pass over m's differences, what opening
+// m's divergence episode needs: the record's samples (at most maxSamples
+// of the settled differences, taken from each kind in turn, the first of
+// each), the caches that its settled split differences are split with, and,
+// with OnList, the differences for the list, as listLocked keeps them.
+func (c *CrossCache) episodeLocked(m *CrossCacheMember, all uint64, settle time.Duration, now time.Time) (samples []ccItem, splitWith uint64, list *keeper) {
+	settled := newKeeper(maxSamples)
+	if c.list != nil {
+		list = newKeeper(c.listMax)
 	}
-	quota := turns(perKind, max)
-	for k, h := range kept {
-		for len(h) > quota[k] { // the largest out
-			h[0] = h[len(h)-1]
-			h = h[:len(h)-1]
-			siftDown(h, 0)
+	c.eachDifferenceLocked(m, all, settle, now, true, func(it *ccItem) {
+		if list != nil {
+			list.add(it)
 		}
-		items = append(items, h...)
-	}
-	slices.SortFunc(items, func(a, b ccItem) int { return compareItems(&a, &b) })
-	return items, counts, settling, total
+		if !it.settled {
+			return
+		}
+		if kind := DivergenceKinds[it.order]; kind == DivergenceVRPSplit || kind == DivergenceASPASplit {
+			splitWith |= it.against
+		}
+		settled.add(it)
+	})
+	return settled.items(), splitWith, list
 }
 
 // siftUp and siftDown keep h a heap with its largest item (compareItems)
@@ -261,38 +302,30 @@ type DivergenceList struct {
 }
 
 // listLocked makes the list of m's differences as of now, or returns nil
-// when m is not compared with any other cache. items, if not nil, are all
-// of m's differences, sorted, already worked out for the same now and
-// settle. At most c.listMax items are kept (0: all of them).
-func (c *CrossCache) listLocked(m *CrossCacheMember, reason string, items []ccItem) *DivergenceList {
+// when m is not compared with any other cache. At most c.listMax items are
+// kept (0: all of them).
+func (c *CrossCache) listLocked(m *CrossCacheMember, reason string) *DivergenceList {
 	members, all, v2 := c.comparedLocked()
 	if !m.inSession || len(members) < 2 {
 		return nil
 	}
 	now := c.now()
 	settle := c.settleLocked(members)
+	c.diffLocked(members, all, v2, now)
+	k := newKeeper(c.listMax)
+	c.eachDifferenceLocked(m, all, settle, now, true, k.add)
+	return c.newListLocked(m, reason, all, settle, now, k)
+}
+
+// newListLocked makes the list of m's differences that k kept, worked out
+// for the caches of all, settle and now.
+func (c *CrossCache) newListLocked(m *CrossCacheMember, reason string, all uint64, settle time.Duration, now time.Time, k *keeper) *DivergenceList {
 	l := &DivergenceList{
 		Generated: now.UTC(), Cache: m.name, Reason: reason, Compared: c.names(all), Settle: settle,
 		Fingerprint: m.fingerprint,
 	}
-	if items == nil {
-		c.diffLocked(members, all, v2, now)
-		l.items, l.Counts, l.Settling, l.Total = c.cappedDifferencesLocked(m, all, settle, now, c.listMax)
-	} else {
-		l.Counts, l.Settling, l.Total = map[string]int{}, map[string]int{}, len(items)
-		for i := range items {
-			kind := DivergenceKinds[items[i].order]
-			if items[i].settled {
-				l.Counts[kind]++
-			} else {
-				l.Settling[kind]++
-			}
-		}
-		l.items = items
-		if c.listMax > 0 {
-			l.items = pickTurns(items, func(it ccItem) int { return it.order }, c.listMax)
-		}
-	}
+	l.items = k.items()
+	l.Counts, l.Settling, l.Total = k.counts()
 	l.Truncated = len(l.items) < l.Total
 	if m.episode != nil {
 		l.Episode, l.StartedAt = m.episode.n, m.episode.started.UTC()
@@ -422,7 +455,7 @@ func (c *CrossCache) ListAll(reason string) int {
 	}
 	n := 0
 	for _, m := range c.members {
-		if l := c.listLocked(m, reason, nil); l != nil {
+		if l := c.listLocked(m, reason); l != nil {
 			c.list(l)
 			n++
 		}
@@ -460,7 +493,7 @@ func (c *CrossCache) ListAtSync(cache, reason, fingerprint string) {
 		m.pendingList, m.pendingFingerprint = reason, fingerprint
 		return
 	}
-	if l := c.listLocked(m, reason, nil); l != nil {
+	if l := c.listLocked(m, reason); l != nil {
 		c.list(l)
 	}
 }
@@ -479,7 +512,7 @@ func (c *CrossCache) listPendingLocked(m *CrossCacheMember) {
 		return
 	}
 	if c.list != nil {
-		if l := c.listLocked(m, reason, nil); l != nil {
+		if l := c.listLocked(m, reason); l != nil {
 			c.list(l)
 		}
 	}
