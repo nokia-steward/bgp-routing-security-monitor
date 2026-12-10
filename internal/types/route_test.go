@@ -22,9 +22,10 @@ func TestComputePosture(t *testing.T) {
 		// Not evaluated: ASPA counts as Unknown, ROV (until PR3's
 		// not-evaluated posture) as NotFound, so a leak still shows.
 		{ROVNotEvaluated, ASPAInvalid, PosturePathSuspect},
-		{ROVNotEvaluated, ASPAValid, PosturePathOnly},
-		{ROVNotEvaluated, ASPAUnknown, PostureUnverified},
-		{ROVNotEvaluated, ASPANotEvaluated, PostureUnverified},
+		{ROVNotEvaluated, ASPAValid, PostureNotEvaluated},
+		{ROVNotEvaluated, ASPAUnknown, PostureNotEvaluated},
+		{ROVNotEvaluated, ASPAUnverifiable, PostureNotEvaluated},
+		{ROVNotEvaluated, ASPANotEvaluated, PostureNotEvaluated},
 		{ROVValid, ASPANotEvaluated, PostureOriginOnly},
 		{ROVNotFound, ASPANotEvaluated, PostureUnverified},
 		{ROVInvalid, ASPANotEvaluated, PostureOriginInvalid},

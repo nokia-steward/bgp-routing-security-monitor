@@ -102,6 +102,7 @@ var originSourceText = map[string]string{
 	"local_confed_id": "the router's confederation identifier: empty AS_PATH",
 	"confed_id":       "the router's confederation identifier: AS_PATH ends in a confederation segment",
 	"confed_member":   "the router's member AS: AS_PATH ends in a confederation segment",
+	"substituted":     "a private AS, validated as its peer group's private-origin-as",
 }
 
 // renderExplain writes r as raven explain's table: one section per route.

@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"net/url"
 	"reflect"
+	"regexp"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/spf13/viper"
 
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/scope"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
 )
 
 // Config is the top-level RAVEN configuration, mapping 1:1 to raven.yaml.
@@ -31,6 +33,32 @@ type Config struct {
 	// whose RDs (and routers, if given) match names an instance. See
 	// VRFConfig.
 	VRFs []VRFConfig `mapstructure:"vrfs"`
+	// PeerGroups sets validation per BMP peer instance, in order: the first
+	// entry whose match accepts a peer gives its profile. See
+	// PeerGroupConfig.
+	PeerGroups []PeerGroupConfig `mapstructure:"peer-groups"`
+}
+
+// PeerGroupConfig is one peer-groups entry: the peer instances its Match
+// accepts, and the validation settings for their routes. Unset settings
+// fall back to the global validation.* values.
+type PeerGroupConfig struct {
+	Name string `mapstructure:"name"`
+	// Match selects peer instances by router, VRF, RD, peer address and
+	// peer ASN. An empty Match accepts every peer (a catch-all). It may
+	// not use peer-groups.
+	Match scope.Config `mapstructure:"match"`
+	// ROV and ASPA turn each check on or off for the group; nil keeps
+	// validation.rov or validation.aspa.
+	ROV  *bool `mapstructure:"rov"`
+	ASPA *bool `mapstructure:"aspa"`
+	// NeighborRole is the neighbor's relationship to the monitored router,
+	// as in aspa-peers. Empty leaves the ASPA procedure to aspa-peers and
+	// aspa-default-procedure.
+	NeighborRole string `mapstructure:"neighbor-role"`
+	// PrivateOriginAS, if set, validates a route whose origin AS is private
+	// as originated by this AS instead. Zero means unset.
+	PrivateOriginAS uint32 `mapstructure:"private-origin-as"`
 }
 
 // VRFConfig names a VRF: the BMP peer instances (and Loc-RIB instances)
@@ -616,6 +644,10 @@ func validate(cfg *Config) error {
 		return err
 	}
 
+	if err := validatePeerGroups(cfg.PeerGroups, cfg.VRFs); err != nil {
+		return err
+	}
+
 	// ASPA AS_SET behavior must be valid
 	switch cfg.Validation.ASPAASSetBehavior {
 	case "unverifiable", "best-effort", "":
@@ -671,6 +703,63 @@ func validateVRFs(vrfs []VRFConfig) error {
 		}
 	}
 	return nil
+}
+
+// validatePeerGroups checks each peer-groups entry: a valid, unique name, a
+// well-formed match that names only defined VRFs and no peer groups, a
+// valid neighbor-role, and a public private-origin-as.
+func validatePeerGroups(groups []PeerGroupConfig, vrfs []VRFConfig) error {
+	known := make(map[string]bool, len(vrfs))
+	for _, v := range vrfs {
+		known[v.Name] = true
+	}
+	seen := make(map[string]bool, len(groups))
+	for i, g := range groups {
+		if !peerGroupNameRE.MatchString(g.Name) {
+			return fmt.Errorf("peer-groups[%d]: invalid name %q: use letters, digits, '.', '_' and '-'", i, g.Name)
+		}
+		if seen[g.Name] {
+			return fmt.Errorf("peer-groups[%d]: duplicate name %q", i, g.Name)
+		}
+		seen[g.Name] = true
+		if len(g.Match.PeerGroups) > 0 {
+			return fmt.Errorf("peer-groups[%d] (%s): match may not use peer-groups", i, g.Name)
+		}
+		sc, err := scope.Parse(g.Match)
+		if err != nil {
+			return fmt.Errorf("peer-groups[%d] (%s): match: %w", i, g.Name, err)
+		}
+		if err := sc.CheckVRFs(func(v string) bool { return known[v] }); err != nil {
+			return fmt.Errorf("peer-groups[%d] (%s): match: %w", i, g.Name, err)
+		}
+		if g.NeighborRole != "" && !validNeighborRoles[g.NeighborRole] {
+			return fmt.Errorf("peer-groups[%d] (%s): invalid neighbor-role %q: must be provider, customer, peer, rs or rs-client", i, g.Name, g.NeighborRole)
+		}
+		if a := g.PrivateOriginAS; a != 0 && !types.IsPublicASN(a) {
+			return fmt.Errorf("peer-groups[%d] (%s): private-origin-as %d must be a public AS number", i, g.Name, a)
+		}
+	}
+	return nil
+}
+
+// peerGroupNameRE is the peer group name syntax, the same as a VRF name's.
+var peerGroupNameRE = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+// Deprecations lists config the running version still reads but will
+// drop, each with what to use instead. Startup logs them.
+func (c *Config) Deprecations() []string {
+	var out []string
+	for _, p := range c.Validation.ASPAPeers {
+		key := fmt.Sprintf("asns: [\"%d\"]", p.ASN)
+		if p.Address != "" {
+			key = fmt.Sprintf("peers: [%q]", p.Address)
+		}
+		out = append(out, fmt.Sprintf(
+			"validation.aspa-peers is deprecated: use a peer-groups entry instead, e.g. "+
+				"{name: ..., match: {%s}, neighbor-role: %s}; peer-groups are checked first",
+			key, p.NeighborRole))
+	}
+	return out
 }
 
 // validateASPAPeers checks each aspa-peers entry names exactly one of

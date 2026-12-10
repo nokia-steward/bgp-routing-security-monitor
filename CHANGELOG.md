@@ -39,8 +39,30 @@ the entries below.
   into it; `raven watch` lines gain `router:` and `vrf:`. Scripts that parse
   the table output by column position need updating; the JSON only gains
   fields.
+- New posture `not-evaluated`: a route ROV was not run on (switched off
+  globally or for its peer group) and that shows no leak. With
+  `validation.rov: false` such routes moved from `unverified` (or
+  `path-only`) to it. `raven_routes_total` and the posture-change metrics
+  gain the `posture="not-evaluated"` series; event rules, dashboards and
+  alerts that list postures may want it (see Added).
+- `validation.aspa-peers` is deprecated in favour of `peer-groups`; it still
+  works, checked after them, and startup logs the equivalent entry.
 
 ### Added
+- Peer groups (`peer-groups`): an ordered list, first match wins, of a
+  `match` scope (routers, VRFs, RDs, peer addresses, peer ASNs) and
+  validation settings for the matched peers' routes: `rov`, `aspa`,
+  `neighbor-role` (ASPA procedure; checked before `aspa-peers`) and
+  `private-origin-as`. Unset settings fall back to `validation.*`. A group
+  can turn ASPA on while `validation.aspa` is false.
+  - `private-origin-as`: a route whose origin, from its AS_PATH, is a
+    private AS is validated by ROV as this AS instead, and its ROV reason
+    says so. `origin_asn` stays the AS on the path; `/api/v1/routes` adds
+    `validated_origin_asn`, and `raven explain` shows origin source
+    `substituted`. ASPA is not substituted.
+- Posture `not-evaluated` (row 8 in `raven explain`): ROV not evaluated and
+  ASPA not Invalid. A route never validated also counts as it in
+  `raven_routes_total` and `raven audit`, no longer as `unverified`.
 - Named VRFs (see the [Named VRFs](docs/user-guide/vrfs.md) guide):
   - **config:** `vrfs`, an ordered list of a name, RDs or RD patterns, and
     optionally the routers it applies to (address, CIDR or sysName glob;

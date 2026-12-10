@@ -14,6 +14,10 @@ per route. This page explains what each posture means and what to do about it.
 | NotFound | Unknown | **unverified** | No RPKI coverage at all |
 | NotFound | Invalid | **path-suspect** | No origin coverage and path violates ASPA |
 | Invalid | Any | **origin-invalid** | Origin fails ROV |
+| NotEvaluated | Invalid | **path-suspect** | ROV switched off for the peer, path violates ASPA |
+| NotEvaluated | Any other | **not-evaluated** | ROV switched off for the peer (`validation.rov` or its peer group) |
+
+An ASPA state of `NotEvaluated` (ASPA switched off) counts as Unknown.
 
 ## Posture Details
 
@@ -93,6 +97,20 @@ The path is verifiable but origin legitimacy cannot be confirmed.
 **What to do:** Encourage the origin AS to register ROAs with their RIR.
 You can use `raven aspa recommend` to identify ASes that could improve their
 RPKI coverage.
+
+---
+
+### not-evaluated
+
+ROV was not run for the route: it is switched off globally
+(`validation.rov: false`) or for the peer group of the peer the route was
+learned from (`rov: false`), and ASPA found no leak. This is a choice in
+the config, not a gap in RPKI coverage, so it is counted apart from
+unverified. A route that leaks still shows as path-suspect.
+
+**What to do:** Nothing, if the peer's routes are meant to go unchecked
+(a VPN customer that sends only a default, say). If not, check the peer's
+peer group in the config.
 
 ---
 

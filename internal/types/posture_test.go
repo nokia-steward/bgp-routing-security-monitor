@@ -20,11 +20,20 @@ func TestDerivePosture(t *testing.T) {
 	for _, r := range rovs {
 		for _, a := range aspas {
 			d := DerivePosture(r, a)
-			if d.ROVSubstituted != (r == ROVNotEvaluated) || d.ASPASubstituted != (a == ASPANotEvaluated) {
+			// ROV NotEvaluated is read as NotFound only for a leak (ASPA
+			// Invalid); otherwise it is row 8, not-evaluated.
+			notEval := r == ROVNotEvaluated && a != ASPAInvalid
+			if d.ROVSubstituted != (r == ROVNotEvaluated && !notEval) || d.ASPASubstituted != (a == ASPANotEvaluated) {
 				t.Errorf("%s/%s: substitutions %v/%v", r, a, d.ROVSubstituted, d.ASPASubstituted)
 			}
-			if (r == ROVNotEvaluated && d.ROV != ROVNotFound) || (a == ASPANotEvaluated && d.ASPA != ASPAUnknown) {
+			if (r == ROVNotEvaluated && !notEval && d.ROV != ROVNotFound) || (a == ASPANotEvaluated && d.ASPA != ASPAUnknown) {
 				t.Errorf("%s/%s: read as %s/%s", r, a, d.ROV, d.ASPA)
+			}
+			if notEval {
+				if d.Row != 8 || d.Posture != PostureNotEvaluated || d.ROV != ROVNotEvaluated {
+					t.Errorf("%s/%s: %+v, want row 8 not-evaluated", r, a, d)
+				}
+				continue
 			}
 			if want := wantRow[[2]string{d.ROV.String(), d.ASPA.String()}]; d.Row != want {
 				t.Errorf("%s/%s (read %s/%s): row %d, want %d", r, a, d.ROV, d.ASPA, d.Row, want)

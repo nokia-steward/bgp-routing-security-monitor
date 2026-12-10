@@ -56,7 +56,8 @@
             "path-suspect",
             "path-only",
             "unverified",
-            "origin-invalid"
+            "origin-invalid",
+            "not-evaluated"
           ],
           "description": "State before. ROV and ASPA states are snake_case; postures keep their names."
         },
@@ -73,7 +74,8 @@
             "path-suspect",
             "path-only",
             "unverified",
-            "origin-invalid"
+            "origin-invalid",
+            "not-evaluated"
           ],
           "description": "State after."
         },

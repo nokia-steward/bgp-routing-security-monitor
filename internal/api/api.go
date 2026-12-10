@@ -48,10 +48,13 @@ type RouteResponse struct {
 	PathID   uint32 `json:"path_id,omitempty"` // ADD-PATH path identifier
 	// RIB is the route's RIB: adj-rib-in-pre, adj-rib-in-post, loc-rib,
 	// adj-rib-out-pre or adj-rib-out-post.
-	RIB       string   `json:"rib"`
-	OriginASN uint32   `json:"origin_asn"`
-	ASPath    []uint32 `json:"as_path"`
-	NextHop   string   `json:"next_hop"`
+	RIB       string `json:"rib"`
+	OriginASN uint32 `json:"origin_asn"`
+	// ValidatedOriginASN is the AS ROV validated the route as, when its
+	// private origin was replaced by its peer group's private-origin-as.
+	ValidatedOriginASN uint32   `json:"validated_origin_asn,omitempty"`
+	ASPath             []uint32 `json:"as_path"`
+	NextHop            string   `json:"next_hop"`
 	// Communities and LargeCommunities are the route's BGP communities, as
 	// "65535:666" (RFC 1997) and "6695:1911:172" (RFC 8092).
 	Communities      []string `json:"communities,omitempty"`
@@ -712,22 +715,23 @@ func (s *Server) watchWriteFailed(sw *streamWriter, err error) {
 // "" if unknown.
 func routeToResponse(r *types.Route, routerName string) RouteResponse {
 	rr := RouteResponse{
-		Prefix:            r.Prefix.String(),
-		Router:            r.Router.String(),
-		RouterName:        routerName,
-		PeerDistinguisher: FormatRD(r.PeerDistinguisher),
-		PeerType:          types.PeerTypeName(r.PeerType),
-		PeerAddr:          r.PeerAddr.String(),
-		PeerASN:           r.PeerASN,
-		PathID:            r.PathID,
-		RIB:               r.RIBType.String(),
-		OriginASN:         r.OriginASN(),
-		ASPath:            r.ASPath,
-		NextHop:           r.NextHop.String(),
-		ROV:               r.ROV.State.String(),
-		ROVReason:         r.ROV.Reason,
-		ROVReasonCode:     r.ROV.Code.String(),
-		ASPA:              r.ASPA.State.String(),
+		Prefix:             r.Prefix.String(),
+		Router:             r.Router.String(),
+		RouterName:         routerName,
+		PeerDistinguisher:  FormatRD(r.PeerDistinguisher),
+		PeerType:           types.PeerTypeName(r.PeerType),
+		PeerAddr:           r.PeerAddr.String(),
+		PeerASN:            r.PeerASN,
+		PathID:             r.PathID,
+		RIB:                r.RIBType.String(),
+		OriginASN:          r.OriginASN(),
+		ValidatedOriginASN: r.ROV.ValidatedOrigin,
+		ASPath:             r.ASPath,
+		NextHop:            r.NextHop.String(),
+		ROV:                r.ROV.State.String(),
+		ROVReason:          r.ROV.Reason,
+		ROVReasonCode:      r.ROV.Code.String(),
+		ASPA:               r.ASPA.State.String(),
 
 		ASPAProcedure:       r.ASPA.Procedure.String(),
 		ASPAProcedureSource: r.ASPA.ProcedureSource.String(),

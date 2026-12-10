@@ -93,11 +93,25 @@ validation:
   aspa: true                        # Enable ASPA annotation (default: true); false: ASPA NotEvaluated
   aspa-default-procedure: upstream  # upstream (default) | downstream | auto
   aspa-as-set-behavior: unverifiable # unverifiable | best-effort
-  aspa-peers:                       # per-peer ASPA procedure (default: none)
+  aspa-peers:                       # deprecated: use peer-groups (default: none)
     - address: 192.0.2.1
       neighbor-role: provider       # provider | customer | peer | rs | rs-client
     - asn: 64500
       neighbor-role: customer
+
+peer-groups:                        # per-peer validation settings, first match wins (default: none)
+  - name: dia-customers
+    match:                          # routers, vrfs, rds, peers, asns; empty matches every peer
+      vrfs: [global]
+      peers: ["10.20.0.0/16"]
+      asns: ["64512-65534"]
+    neighbor-role: customer         # ASPA procedure, as in aspa-peers
+    private-origin-as: 64500        # validate private origins as this AS
+  - name: vpn-default-only
+    match:
+      vrfs: [internet-mobile]
+    rov: false                      # unset: validation.rov
+    aspa: false                     # unset: validation.aspa
 
 outputs:
   prometheus:
@@ -142,6 +156,67 @@ and counts as `unnamed`. Entries are matched in order. See
 [Named VRFs](vrfs.md) for the syntax, how the GRT/VRF split depends on the
 router (FRR 10.2.5 reports VRF peers as global instance), the `--vrf`
 filters and the `vrf` metric label.
+
+### Peer Groups Section
+
+`peer-groups` sets validation per BMP peer. Each entry has a `name`, a
+`match`, and the settings for the routes of the peers it matches. Entries
+are checked in order and the first match wins, like an ACL; a peer no entry
+matches keeps the global `validation.*` settings.
+
+```yaml
+peer-groups:
+  - name: dia-customers
+    match:
+      routers: ["upe-*"]          # BMP sysName glob, address or CIDR
+      vrfs: [global]              # configured VRF names, global, unnamed
+      peers: ["10.20.0.0/16"]     # peer address or CIDR, IPv4 or IPv6
+      asns: ["64512-65534"]       # peer AS or range lo-hi
+    neighbor-role: customer
+    private-origin-as: 64500
+  - name: vpn-default-only
+    match:
+      vrfs: [internet-mobile]
+    rov: false
+    aspa: false
+  - name: everything-else         # an empty match is a catch-all
+```
+
+**`match`** — Every dimension given must match; within one, any listed value
+matches. `rds` takes RDs or RD patterns, as in `vrfs`. A peer is matched as
+one router reports it: the same customer address in two VRFs, or on two
+routers, can fall into different groups. Loc-RIB routes (RFC 9069) have no
+neighbor address, so they match on router, VRF and, for `asns`, the
+neighbor AS from the path; a group that lists `peers` never matches them.
+A `match` may not use `peer-groups`.
+
+**`rov`, `aspa`** — Turn a check on or off for the group's routes. Unset,
+the global `validation.rov` or `validation.aspa` applies. A check that is
+off gives `NotEvaluated` with the reason `ROV disabled for peer group <name>`
+(or `ASPA ...`). A group may turn ASPA on while `validation.aspa` is false:
+RAVEN then verifies that group's routes and gives every other peer's
+`NotEvaluated`.
+
+**`neighbor-role`** — Picks the ASPA procedure for the group's routes, with
+the roles of [`aspa-peers`](#validationaspa-peers). It is checked first:
+a group's role, then an `aspa-peers` entry by address, then by ASN, then
+`aspa-default-procedure`. Routes report `aspa_procedure_source: peer-group`.
+
+**`private-origin-as`** — For customers that originate your prefixes from a
+private AS. A route whose origin, the last AS of its AS_PATH, is private
+(64512-65534 or 4200000000-4294967294) is validated by ROV as this AS
+instead, and its ROV reason says so: `origin AS64512 is private; validated
+as AS64500 per peer group dia-customers`. The route's `origin_asn` stays the
+AS on the path; the API adds `validated_origin_asn`, and `raven explain`
+shows origin source `substituted`. An origin the router supplies itself
+(empty AS_PATH, confederation) is never replaced, and ASPA is not
+substituted: no ASPA exists for a private AS. It must be a public AS.
+
+RAVEN refuses to start on a bad or repeated group name, a malformed
+`match`, a VRF with no `vrfs` entry (`global` and `unnamed` need none), an
+unknown `neighbor-role` or a private `private-origin-as`. Groups are read
+once at startup; a router's matches are worked out again when its BMP
+Initiation arrives, so `routers` sysName globs apply from then on.
 
 ### BMP Section
 
@@ -265,8 +340,10 @@ Each `RTR sync complete` log line also reports the cache's own value
 ### Validation Section
 
 RAVEN picks the ASPA verification procedure for each route from the BMP
-peer that sent it: an `aspa-peers` entry for the peer's address first, then
-one for the peer's ASN, then `aspa-default-procedure`. See
+peer that sent it: the `neighbor-role` of the peer's
+[peer group](#peer-groups-section) first, then an `aspa-peers` entry for
+the peer's address, then one for the peer's ASN, then
+`aspa-default-procedure`. See
 [ASPA Path Verification](../getting-started/concepts.md#upstream-and-downstream-verification)
 for what the two procedures check and why the choice matters.
 
@@ -274,8 +351,9 @@ for what the two procedures check and why the choice matters.
 route's origin against the VRPs. With `false`, RAVEN never runs ROV: every
 route's ROV state is `NotEvaluated` with the reason `ROV disabled`, routes
 have no VRP trace (`rov_vrps`), and an RTR update gives no route an ROV
-state. ASPA still runs, so a route leak still shows as `path-suspect`; for
-posture, `NotEvaluated` counts as `NotFound`. Earlier releases skipped ASPA
+state. ASPA still runs, so a route leak still shows as `path-suspect`; any
+other route's posture is `not-evaluated`. A peer group can turn ROV off for
+some peers only (see [Peer Groups](#peer-groups-section)). Earlier releases skipped ASPA
 too with `rov: false`, and then assigned ROV states anyway on the next RTR
 update.
 
@@ -289,8 +367,12 @@ ASPA, and every route's ASPA state is `NotEvaluated` with the reason
 [ASPA without ASPA data](../architecture/validation-engine.md#aspa-without-aspa-data).
 
 <a id="validationaspa-peers"></a>
-**`validation.aspa-peers`** — Maps BMP peers to the neighbor's role, which
-selects the procedure for routes learned from that peer. The role is what
+**`validation.aspa-peers`** — Deprecated: use a
+[peer group](#peer-groups-section) with `neighbor-role` instead, which is
+checked first. `aspa-peers` still works, and startup logs a WARN with the
+equivalent `peer-groups` entry for each one. Maps BMP peers to the
+neighbor's role, which selects the procedure for routes learned from that
+peer. The role is what
 the neighbor is to your monitored router:
 
 | `neighbor-role` | The neighbor is your... | Procedure |
@@ -347,7 +429,7 @@ RAVEN reads `aspa-peers` once at startup; restart it to apply changes.
 
 <a id="validationaspa-default-procedure"></a>
 **`validation.aspa-default-procedure`** — The procedure for peers that no
-`aspa-peers` entry maps:
+peer group `neighbor-role` or `aspa-peers` entry maps:
 
 - `upstream` (default) — Verify every unmapped peer as a customer, lateral
   peer or route server. A provider's ordinary transit routes can fail this

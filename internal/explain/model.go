@@ -168,9 +168,13 @@ type StoredAnnotation struct {
 type ROVDetail struct {
 	OriginASN uint32 `json:"origin_asn"`
 	// OriginSource is where the origin came from: as_path, none_as_set,
-	// local_as, local_confed_id, confed_id or confed_member.
+	// local_as, local_confed_id, confed_id, confed_member, or substituted
+	// (a private origin validated as its peer group's private-origin-as).
 	OriginSource string `json:"origin_source"`
-	PrefixLength int    `json:"prefix_length"`
+	// ValidatedOriginASN is the AS VRPs were matched against when the
+	// origin was substituted; omitted otherwise.
+	ValidatedOriginASN uint32 `json:"validated_origin_asn,omitempty"`
+	PrefixLength       int    `json:"prefix_length"`
 	// Covering lists the covering VRPs, shortest prefix first, at most 64;
 	// CoveringCount is the full number.
 	Covering      []VRPOutcome `json:"covering_vrps"`
