@@ -2,6 +2,14 @@
 
 All notable changes to RAVEN are recorded here.
 
+## v0.5.1 (2026-12-11)
+
+### Security
+- The RTR client now rejects a PDU whose header announces more than 1 MiB,
+  before allocating its payload, and ends the session. Previously a
+  configured RTR cache could make RAVEN allocate up to 4 GB from a single
+  header and exhaust memory. Reported by Tuncay Hemzeyev.
+
 ## v0.5.0 (2026-11-24)
 
 ### Upgrading
