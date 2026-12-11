@@ -42,6 +42,13 @@ const (
 // RTR header is 8 bytes: version(1) + type(1) + sessionID(2) + length(4)
 const rtrHeaderLen = 8
 
+// maxPDULen bounds an RTR PDU RAVEN accepts. The largest legitimate ones,
+// an ASPA PDU listing every provider of one customer or an Error Report
+// carrying an encapsulated PDU and its text, are far below it. readPDU
+// allocates the payload at the length the header gives, so without a bound
+// one header from the cache could allocate up to 4 GB.
+const maxPDULen = 1 << 20
+
 // Error Report codes (RFC 8210 §12). In an Error Report the header's
 // session ID field carries the code.
 const (
@@ -1286,6 +1293,11 @@ func (c *Client) readPDU(r *bufio.Reader) (version, pduType uint8, sessionID uin
 	length := binary.BigEndian.Uint32(hdr[4:8])
 	if length < rtrHeaderLen {
 		return version, pduType, sessionID, nil, fmt.Errorf("PDU length %d < header size", length)
+	}
+	if length > maxPDULen {
+		// The stream cannot be resynchronised past a PDU we will not read,
+		// so the error ends the session, as a short length does.
+		return version, pduType, sessionID, nil, fmt.Errorf("PDU length %d > maximum %d", length, maxPDULen)
 	}
 	payloadLen := int(length) - rtrHeaderLen
 	if payloadLen > 0 {
