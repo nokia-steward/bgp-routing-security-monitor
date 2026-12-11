@@ -40,6 +40,12 @@ the entries below.
   the table output by column position need updating; the JSON only gains
   fields.
 
+### Security
+- The RTR client now rejects a PDU whose header announces more than 1 MiB,
+  before allocating its payload, and ends the session. Previously a
+  configured RTR cache could make RAVEN allocate up to 4 GB from a single
+  header and exhaust memory. Reported by Tuncay Hemzeyev.
+
 ### Added
 - Named VRFs (see the [Named VRFs](docs/user-guide/vrfs.md) guide):
   - **config:** `vrfs`, an ordered list of a name, RDs or RD patterns, and
