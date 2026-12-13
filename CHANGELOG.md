@@ -154,6 +154,7 @@ the entries below.
   RavenRTRDivergenceFilesNotWritten alert (warning) fires when one is not
   written, with promtool tests and an entry in `deploy/README.md`.
 - `raven rtr dump` writes the VRPs and ASPAs that an RTR cache serves at its first complete sync as JSON, in the layout of Routinator's `json` output, sorted and without duplicates, so that two caches compare with a plain diff. The metadata has the cache, the session ID, the serial, the RTR version, the time and the `data_fingerprint` of the monitor's telemetry; below RTR version 2 the `aspas` list is left out and the metadata says that ASPAs were unavailable.
+- BGP Roles (RFC 9234): RAVEN reads the role each side of a BGP session announced in its OPEN, from the BMP Peer Up, and shows it in `raven peers`, in `/api/v1/peers` (`local_role`, `remote_role`) and in the `BMP peer up` log line; it does not use the roles for ASPA yet.
 
 ### Changed
 - SIGUSR1 no longer ends `raven rtr monitor` (Go's default). With several

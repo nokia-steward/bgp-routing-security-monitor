@@ -205,6 +205,38 @@ func TestPeersMalformedColumn(t *testing.T) {
 	}
 }
 
+// raven peers shows the LOCAL ROLE and REMOTE ROLE columns, with "-" for a
+// side that announced no role, only when a peer announced one.
+func TestPeersRoleColumns(t *testing.T) {
+	peers := `[{"router":"192.0.2.1","addr":"80.81.194.180","asn":6695,"router_id":"80.81.194.180","state":"up","route_count":12,
+  "local_role":"customer","remote_role":"provider"},
+ {"router":"192.0.2.1","addr":"80.81.194.181","asn":6696,"router_id":"80.81.194.181","state":"up","route_count":3,"local_role":"provider"},
+ {"router":"192.0.2.1","addr":"80.81.194.182","asn":6697,"router_id":"80.81.194.182","state":"up","route_count":1}]`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, peers)
+	}))
+	defer srv.Close()
+	lines := strings.Split(strings.TrimSpace(runCLI(t, srv, "peers")), "\n")
+	want := []string{
+		"ROUTER ID LOCAL ROLE REMOTE ROLE STATE",
+		"80.81.194.180 customer provider up",
+		"80.81.194.181 provider - up",
+		"80.81.194.182 - - up",
+	}
+	if len(lines) != len(want) {
+		t.Fatalf("peers output:\n%s", strings.Join(lines, "\n"))
+	}
+	for i, w := range want {
+		if f := strings.Join(strings.Fields(lines[i]), " "); !strings.Contains(f, w) {
+			t.Errorf("line %d %q lacks %q", i, f, w)
+		}
+	}
+	peers = `[{"router":"192.0.2.1","addr":"80.81.194.182","asn":6697,"state":"up","route_count":1}]`
+	if out := runCLI(t, srv, "peers"); strings.Contains(out, "ROLE") {
+		t.Errorf("role columns with no role announced:\n%s", out)
+	}
+}
+
 // raven validate rejects --origin-asn and --rtr, which it used to accept and
 // ignore, until one-shot RTR validation exists; --prefix alone still works.
 func TestValidateRejectsUnsupportedFlags(t *testing.T) {
