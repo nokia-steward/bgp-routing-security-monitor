@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/netip"
 	"time"
+
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
 )
 
 const bmpVersion = 3
@@ -184,12 +186,14 @@ func ParsePeerUp(data []byte) (BMPPeerUp, error) {
 	// Received OPEN, from the peer, follows it.
 	//
 	// A malformed/missing embedded OPEN is not fatal to Peer Up processing:
-	// LocalASN stays 0 (unknown) and ADD-PATH is taken as off.
+	// LocalASN stays 0 (unknown), ADD-PATH is taken as off and the roles as
+	// absent.
 	sent, err := parseOpen(body[20:])
 	if err != nil {
 		return pu, nil
 	}
 	pu.LocalASN = sent.asn
+	pu.LocalRole = sent.role
 	if sent.length >= len(body[20:]) {
 		return pu, nil
 	}
@@ -198,6 +202,7 @@ func ParsePeerUp(data []byte) (BMPPeerUp, error) {
 		return pu, nil
 	}
 	pu.AddPath = negotiateAddPath(sent.addPath, recv.addPath)
+	pu.RemoteRole = recv.role
 	if end := 20 + sent.length + recv.length; end < len(body) {
 		if name := peerUpTableName(body[end:]); name != "" {
 			pu.TableName = name
@@ -267,9 +272,10 @@ const bgpHeaderLen = 19
 const bgpMsgTypeOpen = 1
 
 // BGP OPEN optional parameter / capability codes (RFC 4271, RFC 5492,
-// RFC 6793, RFC 7911).
+// RFC 6793, RFC 7911, RFC 9234).
 const (
 	bgpOptParamCapabilities uint8 = 2
+	bgpCapRole              uint8 = 9
 	bgpCap4ByteASN          uint8 = 65
 	bgpCapAddPath           uint8 = 69
 )
@@ -292,13 +298,14 @@ type openInfo struct {
 	length  int    // the whole message, header included
 	asn     uint32 // My AS, or the 4-octet AS capability if present
 	addPath map[afiSafi]uint8
+	role    types.BGPRole
 }
 
 // parseOpen reads a BGP OPEN message: its length, the AS number (the 2-byte
 // "My Autonomous System" field, overridden by the 4-octet AS Number
 // capability, RFC 6793, when present, as routers do when AS_TRANS (23456)
-// is in the fixed-width field), and the ADD-PATH capability's Send/Receive
-// value per address family.
+// is in the fixed-width field), the ADD-PATH capability's Send/Receive
+// value per address family, and the BGP Role capability.
 func parseOpen(data []byte) (openInfo, error) {
 	var o openInfo
 	if len(data) < bgpHeaderLen {
@@ -342,7 +349,8 @@ func parseOpen(data []byte) (openInfo, error) {
 	}
 
 	// Walk optional parameters for the Capabilities parameter, then walk
-	// capabilities for the 4-octet AS Number and ADD-PATH capabilities.
+	// capabilities for the 4-octet AS Number, ADD-PATH and BGP Role
+	// capabilities.
 	off := 0
 	for off+hdrLen <= len(optParams) {
 		paramType := optParams[off]
@@ -383,11 +391,27 @@ func parseOpen(data []byte) (openInfo, error) {
 					fam := afiSafi{afi: binary.BigEndian.Uint16(capVal[i : i+2]), safi: capVal[i+2]}
 					o.addPath[fam] = capVal[i+3]
 				}
+			case capCode == bgpCapRole:
+				o.role = addRoleCapability(o.role, capVal)
 			}
 		}
 	}
 
 	return o, nil
+}
+
+// addRoleCapability folds one BGP Role capability into an OPEN's role: a
+// repeat of the same value counts once, and a second value is a Role
+// Mismatch (RFC 9234 §4.2), so it makes the role invalid.
+func addRoleCapability(role types.BGPRole, capVal []byte) types.BGPRole {
+	next := types.RoleInvalid
+	if len(capVal) == 1 {
+		next = types.BGPRoleFromCapability(capVal[0])
+	}
+	if role != types.RoleNone && role != next {
+		return types.RoleInvalid
+	}
+	return next
 }
 
 // ParsePeerDown parses a BMP Peer Down message body.
