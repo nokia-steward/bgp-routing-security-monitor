@@ -193,13 +193,7 @@ from, in this order:
 2. A `validation.aspa-peers` entry for the peer's ASN.
 3. [`validation.aspa-default-procedure`](../user-guide/configuration.md#validationaspa-default-procedure).
 
-An `aspa-peers` entry names the neighbor's role: `provider` selects
-downstream; `customer`, `peer`, `rs` and `rs-client` select upstream. The
-default procedure `auto` falls back to upstream today, because RAVEN does not
-yet read the BGP Role capability (RFC 9234) that would tell it each
-neighbor's role. Every route reports the procedure it got and where it came
-from in `aspa_procedure` and `aspa_procedure_source`; see
-[`raven routes --format wide`](../user-guide/cli-reference.md#raven-routes).
+An `aspa-peers` entry names the neighbor's role: `provider` selects downstream; `customer`, `peer`, `rs` and `rs-client` select upstream. The default procedure `auto` falls back to upstream today: RAVEN reads the BGP Role capability (RFC 9234) of each session and shows it in [`raven peers`](../user-guide/cli-reference.md#raven-peers), but does not use it to pick the procedure yet. Every route reports the procedure it got and where it came from in `aspa_procedure` and `aspa_procedure_source`; see [`raven routes --format wide`](../user-guide/cli-reference.md#raven-routes).
 
 A Loc-RIB route has no BMP peer to match: it is the router's best path,
 whichever neighbor it came from. RAVEN takes the neighbor AS from the

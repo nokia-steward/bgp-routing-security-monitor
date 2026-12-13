@@ -354,9 +354,7 @@ RAVEN reads `aspa-peers` once at startup; restart it to apply changes.
   procedure, so map your providers in `aspa-peers`.
 - `downstream` — Verify every unmapped peer as a provider. Use this when
   most of your BMP peers are transit providers and you map the rest.
-- `auto` — Meant to read each neighbor's role from the BGP Role capability
-  (RFC 9234). RAVEN does not parse BGP Role yet, so `auto` selects
-  `upstream` today and RAVEN logs a WARN at startup saying so.
+- `auto` — Meant to take each neighbor's role from the BGP Role capability (RFC 9234). RAVEN reads the roles and shows them in [`raven peers`](cli-reference.md#raven-peers), but does not use them yet, so `auto` selects `upstream` today and RAVEN logs a WARN at startup saying so.
 
 Routes verified with the default report `aspa_procedure_source: default`.
 RAVEN never runs the neighbor-AS check on them, because it does not know
