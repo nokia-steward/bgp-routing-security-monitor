@@ -141,6 +141,7 @@ func sameRoute(a, b *types.Route) bool {
 		a.ROV.State == b.ROV.State &&
 		a.ROV.Code == b.ROV.Code &&
 		a.ROV.Reason == b.ROV.Reason &&
+		a.ROV.ValidatedOrigin == b.ROV.ValidatedOrigin &&
 		a.ASPA.State == b.ASPA.State &&
 		hopEqual(a.ASPA.FailingHop, b.ASPA.FailingHop) &&
 		a.ASPA.Procedure == b.ASPA.Procedure &&

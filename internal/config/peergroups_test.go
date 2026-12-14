@@ -23,6 +23,8 @@ peer-groups:
     rov: true
     aspa: true
     neighbor-role: customer
+    private-origin-as: 3215
+    private-origin-mode: all-private
   - name: vpn-default-only
     match:
       vrfs: [internet-mobile]
@@ -36,14 +38,14 @@ peer-groups:
 	dia, vpn, rest := cfg.PeerGroups[0], cfg.PeerGroups[1], cfg.PeerGroups[2]
 	if dia.Name != "dia-customers" || len(dia.Match.Routers) != 1 || len(dia.Match.Peers) != 1 ||
 		len(dia.Match.ASNs) != 2 || dia.ROV == nil || !*dia.ROV || dia.ASPA == nil || !*dia.ASPA ||
-		dia.NeighborRole != "customer" {
+		dia.NeighborRole != "customer" || dia.PrivateOriginAS != 3215 || dia.PrivateOriginMode != "all-private" {
 		t.Errorf("dia-customers = %+v", dia)
 	}
 	if vpn.ROV == nil || *vpn.ROV || vpn.ASPA == nil || *vpn.ASPA {
 		t.Errorf("vpn-default-only rov/aspa = %v/%v, want false/false", vpn.ROV, vpn.ASPA)
 	}
 	// Unset settings stay nil, so the global validation.* values apply.
-	if rest.ROV != nil || rest.ASPA != nil || rest.NeighborRole != "" {
+	if rest.ROV != nil || rest.ASPA != nil || rest.NeighborRole != "" || rest.PrivateOriginAS != 0 || rest.PrivateOriginMode != "" {
 		t.Errorf("everything-else = %+v, want nothing set", rest)
 	}
 }
@@ -60,7 +62,12 @@ func TestPeerGroupsValidation(t *testing.T) {
 		{"bad peer", "peer-groups:\n  - name: a\n    match:\n      peers: [\"10.0.0.0/33\"]\n", "peers:"},
 		{"bad asn range", "peer-groups:\n  - name: a\n    match:\n      asns: [\"65000-64000\"]\n", "asns:"},
 		{"bad role", "peer-groups:\n  - name: a\n    neighbor-role: upstream\n", "invalid neighbor-role"},
-		{"private-origin-as is not in this release", "peer-groups:\n  - name: a\n    private-origin-as: 3215\n", "private-origin-as"},
+		{"private substitute", "peer-groups:\n  - name: a\n    private-origin-as: 65000\n", "must be a public AS number"},
+		{"32-bit private substitute", "peer-groups:\n  - name: a\n    private-origin-as: 4200000001\n", "must be a public AS number"},
+		{"as_trans substitute", "peer-groups:\n  - name: a\n    private-origin-as: 23456\n", "must be a public AS number"},
+		{"last 16-bit AS substitute", "peer-groups:\n  - name: a\n    private-origin-as: 65535\n", "must be a public AS number"},
+		{"iana reserved substitute", "peer-groups:\n  - name: a\n    private-origin-as: 70000\n", "must be a public AS number"},
+		{"bad mode", "peer-groups:\n  - name: a\n    private-origin-mode: strip-all\n", "invalid private-origin-mode"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			viper.Reset()

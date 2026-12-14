@@ -138,6 +138,8 @@ peer-groups:                        # optional; see Peer Groups
     rov: false                      # overrides validation.rov for these peers
     # aspa: true                    # overrides validation.aspa
     # neighbor-role: customer       # ASPA procedure, as in aspa-peers
+    # private-origin-as: 64500      # AS a private-origin route is announced as
+    # private-origin-mode: nearest-public # nearest-public (default) | all-private
 ```
 
 Before you expose RAVEN beyond the monitoring host, read
@@ -275,9 +277,9 @@ Each `RTR sync complete` log line also reports the cache's own value
 
 ### Peer Groups Section
 
-`peer-groups` sets validation per BMP peer: `rov`, `aspa` and
-`neighbor-role` for the peers each group's `match` accepts. See
-[Peer Groups](#peer-groups) below.
+`peer-groups` sets validation per BMP peer: `rov`, `aspa`,
+`neighbor-role`, `private-origin-as` and `private-origin-mode` for the
+peers each group's `match` accepts. See [Peer Groups](#peer-groups) below.
 
 ### Validation Section
 
@@ -401,8 +403,9 @@ what the neighbor is.
 <a id="peer-groups"></a>
 ### Peer Groups
 
-`peer-groups` sets `rov`, `aspa` and `neighbor-role` per BMP peer. Each
-group has a `name`, a `match` and the settings it sets:
+`peer-groups` sets `rov`, `aspa`, `neighbor-role`, `private-origin-as` and
+`private-origin-mode` per BMP peer. Each group has a `name`, a `match` and
+the settings it sets:
 
 | Key | Meaning |
 |---|---|
@@ -411,6 +414,8 @@ group has a `name`, a `match` and the settings it sets:
 | `rov` | `true` or `false`: overrides `validation.rov` |
 | `aspa` | `true` or `false`: overrides `validation.aspa` |
 | `neighbor-role` | `provider`, `customer`, `peer`, `rs` or `rs-client`, as in `aspa-peers`: picks the ASPA procedure where no `aspa-peers` entry names the peer |
+| `private-origin-as` | A public AS number: the AS routes with a private origin are announced as once your border routers remove private ASes, normally your own AS. See [Private origins](#private-origins) |
+| `private-origin-mode` | `nearest-public` (the default) or `all-private`: how your border routers remove private ASes. See [Private origins](#private-origins) |
 
 **Resolution.** A peer is matched against every group, in order. Each
 setting is taken from the **first matching group that sets it**; a
@@ -456,12 +461,68 @@ A Loc-RIB route has no neighbor address (RFC 9069): it matches on its
 router, VRF and neighbor AS, the first AS of its path. A group whose
 `match` lists `peers` never matches it.
 
+<a id="private-origins"></a>
+**Private origins.** Customers and internal networks often originate
+routes from a private AS (RFC 6996: 64512-65534 and
+4200000000-4294967294). Your border routers remove private ASes before
+announcing the routes, so the Internet checks them against another origin.
+With `private-origin-as` set for a peer, RAVEN validates a route whose
+origin AS is private as that origin, chosen by `private-origin-mode`:
+
+- `nearest-public` (the default): from the origin end of the AS_PATH,
+  skip private ASes; the first AS that is not private is the origin. If
+  the whole path is private, the origin is `private-origin-as`.
+- `all-private`: if the whole path is private, the origin is
+  `private-origin-as`; otherwise the route is validated as it is, with its
+  private origin.
+
+Set the mode to match how your border routers remove private ASes:
+`nearest-public` if they remove every private AS from the path,
+`all-private` if they remove them only when the whole path is private.
+
+With `private-origin-as: 64500`:
+
+| AS_PATH | `nearest-public` | `all-private` |
+|---|---|---|
+| `64512` | AS64500 | AS64500 |
+| `64512 65001` | AS64500 | AS64500 |
+| `64496 65001` | AS64496 | AS65001, as it is |
+| `64496` | AS64496, as it is | AS64496, as it is |
+
+In `nearest-public`, `64496 65001` is checked as AS64496, the AS the
+Internet sees: if AS64496 has no ROA for your space, the route shows
+`Invalid` instead of being hidden as your own AS.
+
+Details: a route whose origin is not private, an empty path (locally
+originated), a path ending in an AS_SET (origin NONE, RFC 6811) or in a
+confederation segment (the router's own AS) is validated as it is. The walk
+stops without replacing anything at an AS_SET or confederation segment
+before it finds an AS that is not private. Prepends are skipped with the
+AS. Reserved ASNs (0, 23456, 65535, 4294967295) are not private: the walk
+stops at them. Copies of the router's own AS that some routers put first
+in the AS_PATH (FRR 10.2, on Loc-RIB and eBGP Adj-RIB-In) are not part of
+the path walked. `private-origin-as` must be public: not private, not
+0, 23456, 65535, 4294967295 or 65552-131071; the documentation ASNs
+(RFC 5398) are accepted. The two settings resolve independently: a broad
+group can set the mode and narrower groups the AS. A mode set while no
+group sets `private-origin-as` is logged as a WARN. ASPA verification is
+not changed: it checks the path as received.
+
+The route's `rov_reason` says what was done, for example
+`...; validated as AS64496: nearest public AS before private origin AS65001
+(private-origin-mode nearest-public, the default; private-origin-as from
+group dia-customers)` or `...; validated as AS64500 (private-origin-as,
+group dia-customers): whole path private, origin AS65001
+(private-origin-mode nearest-public, the default)`, and
+`validated_origin` in `/api/v1/routes` gives the AS (omitted when the
+origin was not replaced).
+
 **Where to see it.** `/api/v1/routes`, `/api/v1/watch` and
 `raven routes --format json` give `peer_groups`, the groups a route's peer
 matched, in order (omitted when none); `raven routes --format wide` has a
 `PEER GROUPS` column. `raven explain` says which group, `aspa-peers` entry
-or `validation.*` setting supplied each of `rov`, `aspa` and
-`neighbor-role`.
+or `validation.*` setting supplied each of `rov`, `aspa`,
+`neighbor-role`, `private-origin-as` and `private-origin-mode`.
 
 **At startup** RAVEN logs how many groups there are and how many set each
 setting (`peer groups configured`), so `rov_enabled=false` in
