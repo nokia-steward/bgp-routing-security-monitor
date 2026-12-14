@@ -40,8 +40,8 @@ func transitionsOf(old, upd *types.Route) []transKey {
 	if old.ASPA.State != upd.ASPA.State {
 		out = append(out, transKey{DimensionASPA, ASPAStateName(old.ASPA.State), ASPAStateName(upd.ASPA.State)})
 	}
-	if old.SecurityPosture != upd.SecurityPosture {
-		out = append(out, transKey{DimensionPosture, string(old.SecurityPosture), string(upd.SecurityPosture)})
+	if po, pu := types.PostureOf(old), types.PostureOf(upd); po != pu {
+		out = append(out, transKey{DimensionPosture, string(po), string(pu)})
 	}
 	return out
 }

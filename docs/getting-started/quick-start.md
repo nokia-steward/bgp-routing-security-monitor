@@ -131,8 +131,8 @@ RAVEN dev  uptime 4m12s
 
 Route Table: 1160117 routes in the default view (adj-rib-in-pre + loc-rib)
   secured              10214
-  path-only            742
   origin-only          601877
+  path-only            742
   unverified           540112
   path-suspect         300
   origin-invalid       6872

@@ -61,8 +61,11 @@ func TestEngineTrace(t *testing.T) {
 	e.SetROVEnabled(false)
 	e.SetASPAUnavailable(ASPAReasonDisabled)
 	tr = e.Trace(r)
+	// Both off: posture not-evaluated (row 8). ASPA is read as Unknown;
+	// ROV is not read as NotFound, since there is no leak to show.
 	if tr.ROVRun || tr.ASPARun || tr.ROV.State != types.ROVNotEvaluated || tr.ASPA.State != types.ASPANotEvaluated ||
-		!tr.Posture.ROVSubstituted || !tr.Posture.ASPASubstituted {
+		tr.Posture.ROVSubstituted || !tr.Posture.ASPASubstituted ||
+		tr.Posture.Posture != types.PostureNotEvaluated || tr.Posture.Row != 8 {
 		t.Errorf("all off: %+v", tr)
 	}
 }

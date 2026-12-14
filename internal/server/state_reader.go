@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/api"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/bmp"
 	ravenotel "github.com/nokia-steward/bgp-routing-security-monitor/internal/otel"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/vrf"
@@ -25,28 +26,52 @@ func (s *Server) RouteCounts() []ravenotel.RouteCount {
 	return result
 }
 
+// peerPostureKey is one peer's routes in one RIB with one posture.
+type peerPostureKey struct {
+	peer    types.PeerRef
+	rib     types.RIBType
+	posture types.SecurityPosture
+}
+
 // PeerRouteCounts returns, for each BMP peer, the number of its routes the
-// route table holds now.
+// route table holds now, by RIB and posture (types.PostureOf: pending for a
+// route not validated yet). Every peer reports its Adj-RIB-In pre-policy
+// count under every posture, at 0 when it has none, so its series are there
+// from Peer Up; other RIBs report the postures they have routes in. It
+// scans the table once, as routeCounts does.
 func (s *Server) PeerRouteCounts() []ravenotel.PeerRouteCount {
-	peers := s.bmpListen.GetPeers()
-	counts := s.table.PeerRouteCounts()
-	result := make([]ravenotel.PeerRouteCount, 0, len(peers))
+	return s.peerRouteCounts(s.bmpListen.GetPeers())
+}
+
+// peerRouteCounts is PeerRouteCounts for the BMP peers peers.
+func (s *Server) peerRouteCounts(peers []bmp.Peer) []ravenotel.PeerRouteCount {
+	counts := make(map[peerPostureKey]int64)
+	sc := s.table.NewScan()
+	for batch := sc.Next(4096); len(batch) > 0; batch = sc.Next(4096) {
+		for _, r := range batch {
+			counts[peerPostureKey{r.Peer(), r.RIBType, types.PostureOf(r)}]++
+		}
+	}
+	result := make([]ravenotel.PeerRouteCount, 0, len(peers)*len(types.Postures()))
 	for _, p := range peers {
-		c := counts[types.NewPeerRef(p.Router, p.Distinguisher, p.Addr)]
+		ref := types.NewPeerRef(p.Router, p.Distinguisher, p.Addr)
 		for _, rib := range types.AllRIBTypes {
-			if c[rib] == 0 && rib != types.AdjRIBInPre {
-				continue // every peer reports its Adj-RIB-In pre-policy count, even 0
+			for _, posture := range types.Postures() {
+				n := counts[peerPostureKey{ref, rib, posture}]
+				if n == 0 && rib != types.AdjRIBInPre {
+					continue
+				}
+				result = append(result, ravenotel.PeerRouteCount{
+					Router:            p.Router.String(),
+					PeerDistinguisher: api.FormatRD(p.Distinguisher),
+					VRF:               vrf.Label(s.vrfs.Name(p.Router, p.Distinguisher)),
+					PeerAddr:          p.Addr.String(),
+					PeerASN:           p.ASN,
+					RIB:               rib.String(),
+					Posture:           string(posture),
+					Count:             n,
+				})
 			}
-			result = append(result, ravenotel.PeerRouteCount{
-				Router:            p.Router.String(),
-				PeerDistinguisher: api.FormatRD(p.Distinguisher),
-				VRF:               vrf.Label(s.vrfs.Name(p.Router, p.Distinguisher)),
-				PeerAddr:          p.Addr.String(),
-				PeerASN:           p.ASN,
-				RIB:               rib.String(),
-				Posture:           "unverified", // per-peer posture not tracked; use "unverified"
-				Count:             int64(c[rib]),
-			})
 		}
 	}
 	return result

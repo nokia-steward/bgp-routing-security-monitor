@@ -274,8 +274,10 @@ for what the two procedures check and why the choice matters.
 route's origin against the VRPs. With `false`, RAVEN never runs ROV: every
 route's ROV state is `NotEvaluated` with the reason `ROV disabled`, routes
 have no VRP trace (`rov_vrps`), and an RTR update gives no route an ROV
-state. ASPA still runs, so a route leak still shows as `path-suspect`; for
-posture, `NotEvaluated` counts as `NotFound`. Earlier releases skipped ASPA
+state. Routes have the posture
+[`not-evaluated`](security-postures.md#not-evaluated); ASPA still runs, so a
+route leak still shows as `path-suspect` (for it, ROV `NotEvaluated` counts
+as `NotFound`). Earlier releases skipped ASPA
 too with `rov: false`, and then assigned ROV states anyway on the next RTR
 update.
 
@@ -659,7 +661,7 @@ events:
 
 | Type | Description |
 |---|---|
-| `posture` | Fires whenever a route currently has one of the listed postures |
+| `posture` | Fires whenever a route currently has one of the listed postures: any [posture](security-postures.md) but `pending`, which no event has (a route is validated before its event), so a rule with it is refused |
 | `posture_change` | Fires when a route's posture *changes* to one of the listed values |
 | `prefix` | Fires on routes matching a specific prefix |
 | `asn` | Fires when a route involves one of the listed ASNs. `asn_match: origin` (default) matches the origin only; `asn_match: path` matches any ASN in the full path |

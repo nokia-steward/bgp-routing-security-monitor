@@ -578,9 +578,12 @@ func posture(d types.PostureDerivation) PostureDerivation {
 	if d.ASPASubstituted {
 		p.Substitutions = append(p.Substitutions, Substitution{Check: KindASPA, State: stateNotEvaluated, CountedAs: d.ASPA.String()})
 	}
-	if d.Row == 1 {
+	switch d.Row {
+	case 1:
 		p.Rule = fmt.Sprintf("row 1: ROV Invalid x any ASPA -> %s", d.Posture)
-	} else {
+	case 8:
+		p.Rule = fmt.Sprintf("row 8: ROV NotEvaluated x ASPA %s (not Invalid) -> %s", d.ASPA, d.Posture)
+	default:
 		p.Rule = fmt.Sprintf("row %d: ROV %s x ASPA %s -> %s", d.Row, d.ROV, d.ASPA, d.Posture)
 	}
 	return p
@@ -594,7 +597,7 @@ func stored(r *types.Route, tr validation.Trace) *StoredAnnotation {
 	if same {
 		return nil
 	}
-	s := &StoredAnnotation{ROV: r.ROV.State.String(), ASPA: r.ASPA.State.String(), Posture: string(r.SecurityPosture)}
+	s := &StoredAnnotation{ROV: r.ROV.State.String(), ASPA: r.ASPA.State.String(), Posture: string(types.PostureOf(r))}
 	if h := r.ASPA.FailingHop; h != nil {
 		s.FailingHop = &Hop{CustomerASN: h.CustomerASN, ProviderASN: h.ProviderASN}
 	}

@@ -360,20 +360,22 @@ func buildFlowspecManager(ac config.ActionConfig, logger *slog.Logger) (*flowspe
 	return mgr, ttl, action, nil
 }
 
+// parsePostures parses a rule's postures: any posture (types.Postures) but
+// pending. Posture rules match an event's NewPosture, and an announcement is
+// validated before its event is published, so no event has a pending
+// posture: a rule naming it could never match. (A withdrawal's NewPosture is
+// empty, meaning the route is gone, not pending.)
 func parsePostures(ss []string) ([]types.SecurityPosture, error) {
 	postures := make([]types.SecurityPosture, 0, len(ss))
 	for _, s := range ss {
-		switch types.SecurityPosture(s) {
-		case types.PostureSecured,
-			types.PostureOriginOnly,
-			types.PosturePathSuspect,
-			types.PosturePathOnly,
-			types.PostureUnverified,
-			types.PostureOriginInvalid:
-			postures = append(postures, types.SecurityPosture(s))
-		default:
+		p := types.SecurityPosture(s)
+		switch {
+		case p == types.PosturePending:
+			return nil, fmt.Errorf("posture %q never matches: events are only published for validated routes", s)
+		case !types.IsPosture(p):
 			return nil, fmt.Errorf("unknown posture %q", s)
 		}
+		postures = append(postures, p)
 	}
 	return postures, nil
 }
