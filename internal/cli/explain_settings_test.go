@@ -39,3 +39,32 @@ func TestExplainShowsPeerGroupSettings(t *testing.T) {
 		t.Errorf("no groups, yet:\n%s", b.String())
 	}
 }
+
+// With private-origin-as set, raven explain names it and the mode, and the
+// ROV section the AS validated as.
+func TestExplainShowsPrivateOrigin(t *testing.T) {
+	e := explain.Explanation{
+		Route: explain.RouteRef{Prefix: "192.0.2.0/24", PeerAddr: "10.20.1.1", PeerASN: 64496, RIB: "adj-rib-in-pre"},
+		Settings: explain.Settings{
+			PeerGroups:        []string{"dia"},
+			ROV:               explain.Setting{Value: "on", From: "validation.rov"},
+			ASPA:              explain.Setting{Value: "on", From: "validation.aspa"},
+			NeighborRole:      explain.Setting{From: "validation.aspa-default-procedure"},
+			PrivateOriginAS:   explain.Setting{Value: "64500", From: "peer group dia"},
+			PrivateOriginMode: explain.Setting{Value: "nearest-public", From: "default"},
+		},
+		Checks: []explain.Check{{Kind: explain.KindROV, Name: "rov", State: "Valid",
+			ROV: &explain.ROVDetail{OriginASN: 65001, OriginSource: "substituted", ValidatedOriginASN: 64500}}},
+	}
+	var b bytes.Buffer
+	renderRoute(&b, e, time.Unix(0, 0))
+	for _, want := range []string{
+		"    private-origin-as AS64500 from peer group dia   private-origin-mode nearest-public from default\n",
+		"origin      AS65001, a private AS from AS_PATH\n",
+		"validated   as AS64500",
+	} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, b.String())
+		}
+	}
+}

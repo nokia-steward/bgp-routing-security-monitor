@@ -11,7 +11,7 @@ import (
 
 // Counts is how many groups set each setting, for the startup log.
 type Counts struct {
-	Groups, ROV, ASPA, NeighborRole int
+	Groups, ROV, ASPA, NeighborRole, PrivateOriginAS, PrivateOriginMode int
 }
 
 // Count counts cfgs' groups and the settings they set.
@@ -27,6 +27,12 @@ func Count(cfgs []config.PeerGroupConfig) Counts {
 		if g.NeighborRole != "" {
 			c.NeighborRole++
 		}
+		if g.PrivateOriginAS != 0 {
+			c.PrivateOriginAS++
+		}
+		if g.PrivateOriginMode != "" {
+			c.PrivateOriginMode++
+		}
 	}
 	return c
 }
@@ -34,7 +40,9 @@ func Count(cfgs []config.PeerGroupConfig) Counts {
 // Warnings returns a warning for each group that can never supply a
 // setting to any peer: it sets none, or each setting it sets is already set
 // by an earlier group that matches every peer it matches, so that earlier
-// group always supplies it first. cfgs must have passed config validation.
+// group always supplies it first. It also warns about a private-origin-mode
+// that no peer can use because no group sets private-origin-as. cfgs must
+// have passed config validation.
 //
 // It is conservative: "matches every peer it matches" is decided per match
 // dimension, by the values as written (VRF names, RDs and routers by equal
@@ -49,7 +57,7 @@ func Warnings(cfgs []config.PeerGroupConfig) []string {
 	for i, g := range cfgs {
 		set := settingsOf(g)
 		if len(set) == 0 {
-			out = append(out, fmt.Sprintf("peer group %q sets no setting (rov, aspa or neighbor-role): it supplies nothing to the peers it matches", g.Name))
+			out = append(out, fmt.Sprintf("peer group %q sets no setting (rov, aspa, neighbor-role, private-origin-as or private-origin-mode): it supplies nothing to the peers it matches", g.Name))
 			continue
 		}
 		var by []string
@@ -66,6 +74,16 @@ func Warnings(cfgs []config.PeerGroupConfig) []string {
 				g.Name, strings.Join(by, ", ")))
 		}
 	}
+	// private-origin-mode only matters with a private-origin-as. Whether a
+	// group setting the AS can match the same peers is not decided here
+	// (it would need match overlap); with none at all, it cannot.
+	if c := Count(cfgs); c.PrivateOriginMode > 0 && c.PrivateOriginAS == 0 {
+		for _, g := range cfgs {
+			if g.PrivateOriginMode != "" {
+				out = append(out, fmt.Sprintf("peer group %q sets private-origin-mode, but no peer group sets private-origin-as: the mode changes nothing", g.Name))
+			}
+		}
+	}
 	return out
 }
 
@@ -80,6 +98,12 @@ func settingsOf(g config.PeerGroupConfig) []string {
 	}
 	if g.NeighborRole != "" {
 		s = append(s, "neighbor-role")
+	}
+	if g.PrivateOriginAS != 0 {
+		s = append(s, "private-origin-as")
+	}
+	if g.PrivateOriginMode != "" {
+		s = append(s, "private-origin-mode")
 	}
 	return s
 }

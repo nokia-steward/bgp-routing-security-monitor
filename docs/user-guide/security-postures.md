@@ -163,6 +163,11 @@ announcing it. This is either:
   iBGP peer. Its `origin_asn` is your own AS. This is expected and harmless
   if the prefix is not announced outside your network; see
   [Internal routes show as Invalid](../troubleshooting.md#internal-routes-show-as-invalid)
+- A customer route originated from a **private AS**: ROV checks the private
+  AS unless the peer's peer groups set `private-origin-as`, which makes
+  RAVEN check the AS the route is announced as once your border routers
+  remove private ASes. `rov_reason` then says `validated as AS...`; see
+  [Private origins](configuration.md#private-origins)
 
 **What to do:**
 

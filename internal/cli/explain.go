@@ -102,6 +102,7 @@ var originSourceText = map[string]string{
 	"local_confed_id": "the router's confederation identifier: empty AS_PATH",
 	"confed_id":       "the router's confederation identifier: AS_PATH ends in a confederation segment",
 	"confed_member":   "the router's member AS: AS_PATH ends in a confederation segment",
+	"substituted":     "a private AS from AS_PATH",
 }
 
 // renderExplain writes r as raven explain's table: one section per route.
@@ -163,6 +164,10 @@ func renderRoute(w io.Writer, e explain.Explanation, at time.Time) {
 		fmt.Fprintf(w, "  peer groups %s\n", strings.Join(st.PeerGroups, ", "))
 		fmt.Fprintf(w, "    rov %s from %s   aspa %s from %s   neighbor-role %s from %s\n",
 			st.ROV.Value, st.ROV.From, st.ASPA.Value, st.ASPA.From, role, st.NeighborRole.From)
+		if st.PrivateOriginAS.Value != "" {
+			fmt.Fprintf(w, "    private-origin-as AS%s from %s   private-origin-mode %s from %s\n",
+				st.PrivateOriginAS.Value, st.PrivateOriginAS.From, st.PrivateOriginMode.Value, st.PrivateOriginMode.From)
+		}
 	}
 	if e.Stored == nil {
 		fmt.Fprintf(w, "  evaluated %s against current RPKI data; matches the stored annotation\n", at.Format(time.RFC3339Nano))
@@ -201,6 +206,9 @@ func renderROV(w io.Writer, d *explain.ROVDetail) {
 		src = d.OriginSource
 	}
 	fmt.Fprintf(w, "%sorigin      AS%d, %s\n", pad, d.OriginASN, src)
+	if d.ValidatedOriginASN != 0 {
+		fmt.Fprintf(w, "%svalidated   as AS%d (private-origin-as / private-origin-mode; see the reason)\n", pad, d.ValidatedOriginASN)
+	}
 	switch d.CoveringCount {
 	case 0:
 		fmt.Fprintf(w, "%scovering    none\n", pad)

@@ -236,6 +236,25 @@ the entries below.
     names, malformed matches, undefined VRFs and unknown roles are startup
     errors.
 
+- Private origins: peer-group settings `private-origin-as` (a public AS:
+  what routes with a private origin are announced as once the border
+  routers remove private ASes) and `private-origin-mode` (`nearest-public`,
+  the default, or `all-private`, to match how the routers remove them),
+  each resolved per setting like the other peer-group settings. A route
+  whose origin AS is private (RFC 6996) is validated as: in
+  `nearest-public`, the nearest AS that is not private, walking from the
+  origin end, or `private-origin-as` if the whole path is private; in
+  `all-private`, `private-origin-as` if the whole path is private, else its
+  own origin. So `64496 65001` is checked as AS64496, not hidden as the
+  operator's AS. `rov_reason` says what was done, `validated_origin` in
+  `/api/v1/routes`, `/api/v1/watch` and `raven routes --format json` gives
+  the AS (omitted when nothing was replaced), and `raven explain` shows
+  both settings with where they came from and the AS validated as. A
+  change of validated origin alone is a route change (revalidation, watch,
+  events). A mode set with no `private-origin-as` in any group is a startup
+  and `raven config check` WARN. See
+  [Private origins](docs/user-guide/configuration.md#private-origins).
+
 ### Changed
 - SIGUSR1 no longer ends `raven rtr monitor` (Go's default). With several
   caches and `--divergence-dir` it lists every compared cache's differences

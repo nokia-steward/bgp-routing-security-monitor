@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/config"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/rtr"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/rtr/store"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
@@ -178,6 +179,7 @@ var originSourceNames = map[types.OriginSource]string{
 	types.OriginLocalConfedID: "local_confed_id",
 	types.OriginConfedID:      "confed_id",
 	types.OriginConfedMember:  "confed_member",
+	types.OriginSubstituted:   "substituted",
 }
 
 func rovVerdict(s types.ROVState) Verdict {
@@ -201,10 +203,19 @@ func (x *builder) rovCheck() Check {
 		return c
 	}
 	origin, src := x.route.OriginAS()
+	raw := origin
+	if res.ValidatedOrigin != 0 {
+		// A private origin validated as the AS it is announced as once
+		// private ASes are removed: VRPs are matched against that.
+		origin, src = res.ValidatedOrigin, types.OriginSubstituted
+	}
 	bits := x.route.Prefix.Bits()
 	known := src != types.OriginNone && origin != 0
-	d := &ROVDetail{OriginASN: origin, OriginSource: originSourceNames[src], PrefixLength: bits,
+	d := &ROVDetail{OriginASN: raw, OriginSource: originSourceNames[src], PrefixLength: bits,
 		CoveringCount: len(x.tr.Covering), Covering: []VRPOutcome{}}
+	if src == types.OriginSubstituted {
+		d.ValidatedOriginASN = origin
+	}
 	ex := x.tr.ROVExplanation
 	p := x.newProvenance()
 	decidingSeen := false
@@ -471,6 +482,14 @@ func (x *builder) settings() Settings {
 		PeerGroups: p.Groups,
 		ROV:        switchSetting(x.tr.ROVOn, p.ROV.Set, p.ROV.Group, "validation.rov"),
 		ASPA:       switchSetting(x.tr.ASPAOn, p.ASPA.Set, p.ASPA.Group, "validation.aspa"),
+	}
+	s.PrivateOriginAS = Setting{From: "not set"}
+	if a := p.PrivateOriginAS; a.AS != 0 {
+		s.PrivateOriginAS = Setting{Value: fmt.Sprint(a.AS), From: "peer group " + a.Group}
+	}
+	s.PrivateOriginMode = Setting{Value: config.PrivateOriginNearestPublic, From: "default"}
+	if m := p.PrivateOriginMode; m.Mode != "" {
+		s.PrivateOriginMode = Setting{Value: m.Mode, From: "peer group " + m.Group}
 	}
 	sel := x.tr.Selection
 	s.NeighborRole.Value = sel.Role
