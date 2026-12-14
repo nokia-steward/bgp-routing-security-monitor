@@ -15,7 +15,7 @@ per route. This page explains what each posture means and what to do about it.
 | NotFound | Invalid | **path-suspect** | No origin coverage and path violates ASPA |
 | Invalid | Any | **origin-invalid** | Origin fails ROV |
 | NotEvaluated | Invalid | **path-suspect** | ROV switched off, path violates ASPA |
-| NotEvaluated | Any other | **not-evaluated** | ROV switched off (`validation.rov: false`) |
+| NotEvaluated | Any other | **not-evaluated** | ROV switched off (`validation.rov: false`, or `rov: false` in the peer's peer groups) |
 | — | — | **pending** | Route not validated yet |
 
 An ASPA state of `NotEvaluated` (ASPA switched off) counts as Unknown.
@@ -122,14 +122,16 @@ networks.
 
 ### not-evaluated
 
-ROV was not run for the route, because it is switched off
-(`validation.rov: false`), and ASPA found no leak. This is a choice in the
-config, not a gap in RPKI coverage, so it is counted apart from unverified.
-A route that leaks still shows as path-suspect. See the ROV state
-`NotEvaluated` in [Configuration](configuration.md).
+ROV was not run for the route, because it is switched off for the route's
+peer: globally (`validation.rov: false`) or by one of the peer's
+[peer groups](configuration.md#peer-groups) (`rov: false`), and ASPA found
+no leak. This is a choice in the config, not a gap in RPKI coverage, so it
+is counted apart from unverified. A route that leaks still shows as
+path-suspect. `raven explain` says which setting switched ROV off.
 
-**What to do:** Nothing, if the routes are meant to go unchecked. If not,
-set `validation.rov: true`.
+**What to do:** Nothing, if the peer's routes are meant to go unchecked (a
+VPN customer that sends only a default, say). If not, check
+`validation.rov` and the peer's peer groups.
 
 ---
 

@@ -9,6 +9,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/metrics"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/peergroup"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/routetable"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/rtr/store"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
@@ -28,52 +29,102 @@ type Engine struct {
 
 	// aspaCount holds raven_aspa_validations_total's series, indexed by
 	// procedure, source and state, resolved once so counting allocates
-	// nothing. The NotEvaluated entries are nil: no verification ran.
-	aspaCount [2][3][5]prometheus.Counter
+	// nothing. The NotEvaluated entries are nil: no verification ran. The
+	// bgp-role source is not counted: nothing selects it yet.
+	aspaCount [2][4][5]prometheus.Counter
 
-	// aspaOff, when set, is why ASPA verification is not run: every route
-	// gets ASPA Unknown with this reason (see SetASPAUnavailable). Nil runs
-	// it. Set from the RTR goroutines, read on validation.
-	aspaOff atomic.Pointer[string]
+	// Whether ROV and ASPA run for a route is two facts, each with one
+	// owner, never folded into one another:
+	//
+	//   - the switch: validation.rov and validation.aspa (rovOff, aspaOff,
+	//     set from config), overridden per peer by its peer groups
+	//     (groups). Off, the check is not run: NotEvaluated.
+	//   - ASPA data (aspaNoData): whether some RTR cache has synced at
+	//     protocol version 2, set by raven serve as caches sync. Without
+	//     it, ASPA is on but has nothing to verify against: Unknown.
+	//
+	// Ingest, revalidation, the API's VRP trace (ExplainROV), explain and
+	// snapshot restore all read them here.
+	rovOff, aspaOff atomic.Bool
+	aspaNoData      atomic.Bool
 
-	// rovOff is validation.rov false: ROV is not run, and every route's
-	// ROV state is NotEvaluated. Ingest, revalidation, the API's VRP trace
-	// (ExplainROV) and snapshot restore all read it here.
-	rovOff atomic.Bool
+	// groups resolves each route's peer to its peer-group profile
+	// (SetPeerGroups); nil puts every route under validation.*. Set once
+	// before validation starts.
+	groups *peergroup.Matcher
 
 	// routerName names a router for metric labels (SetRouterNamer); nil
 	// labels by address. Set once before validation starts.
 	routerName func(netip.Addr) string
 }
 
-// ROVReasonDisabled is the ROV Reason of a route when validation.rov is false.
+// ROVReasonDisabled is the ROV Reason of a route with ROV switched off for
+// its peer: validation.rov false, or rov: false in its peer groups.
 const ROVReasonDisabled = "ROV disabled"
 
-// rovNotEvaluated is the ROV result of every route while ROV is off.
+// rovNotEvaluated is the ROV result of every route ROV is off for.
 var rovNotEvaluated = types.ROVResult{State: types.ROVNotEvaluated, Reason: ROVReasonDisabled}
 
-// SetROVEnabled turns ROV on or off (validation.rov). Off, routes get ROV
-// NotEvaluated and ASPA still runs. Safe from any goroutine; raven serve
-// sets it once, before ingest starts.
+// SetROVEnabled turns ROV on or off (validation.rov) for peers whose peer
+// groups do not set rov. Off, routes get ROV NotEvaluated and ASPA still
+// runs. Safe from any goroutine; raven serve sets it once, before ingest
+// starts.
 func (e *Engine) SetROVEnabled(on bool) { e.rovOff.Store(!on) }
 
-// ROVEnabled reports whether ROV is run.
+// ROVEnabled reports validation.rov: whether ROV runs for peers whose peer
+// groups do not set rov.
 func (e *Engine) ROVEnabled() bool { return !e.rovOff.Load() }
 
+// SetPeerGroups sets the peer-groups matcher. Call it before routes are
+// validated; nil (the default) puts every route under validation.*.
+func (e *Engine) SetPeerGroups(m *peergroup.Matcher) { e.groups = m }
+
+// Profile returns the peer-group profile of route's peer: the groups it
+// matched and the settings they supply. The zero Profile when no group
+// matches.
+//
+// A Loc-RIB route has no neighbor address (RFC 9069): it matches on its
+// router, VRF and neighbor AS, the first AS of the verified path
+// (VerificationPath), as the ASPA procedure is chosen.
+func (e *Engine) Profile(route *types.Route) peergroup.Profile {
+	if e.groups == nil {
+		return peergroup.Profile{}
+	}
+	if route.RIBType != types.LocRIB {
+		return e.groups.ForPeer(route.Peer(), route.PeerASN)
+	}
+	v, _ := VerificationPath(route)
+	var neighbor uint32
+	if len(v.ASPath) > 0 {
+		neighbor = v.ASPath[0]
+	}
+	return e.groups.ForLocRIB(route.Router, route.PeerDistinguisher, neighbor)
+}
+
+// rovOn reports whether ROV runs for a route with profile p.
+func (e *Engine) rovOn(p peergroup.Profile) bool {
+	on, _ := p.ROV.Resolve(!e.rovOff.Load())
+	return on
+}
+
 // validateROV is route's ROV result: the VRP store's verdict, or
-// NotEvaluated while ROV is off.
+// NotEvaluated while ROV is off for its peer.
 func (e *Engine) validateROV(route *types.Route) types.ROVResult {
-	if e.rovOff.Load() {
+	return e.validateROVFor(route, e.Profile(route))
+}
+
+func (e *Engine) validateROVFor(route *types.Route, p peergroup.Profile) types.ROVResult {
+	if !e.rovOn(p) {
 		return rovNotEvaluated
 	}
 	return e.rovAnnotator.Validate(route)
 }
 
 // ExplainROV lists the VRPs covering route, for the API's VRP trace. It
-// reports false, and no explanation, while ROV is off: a route ROV was not
-// run on has no trace.
+// reports false, and no explanation, while ROV is off for route's peer: a
+// route ROV was not run on has no trace.
 func (e *Engine) ExplainROV(route *types.Route) (rov.Explanation, bool) {
-	if e.rovOff.Load() {
+	if !e.rovOn(e.Profile(route)) {
 		return rov.Explanation{}, false
 	}
 	return e.rovAnnotator.Explain(route), true
@@ -81,7 +132,8 @@ func (e *Engine) ExplainROV(route *types.Route) (rov.Explanation, bool) {
 
 // Reasons ASPA verification is not run (ASPAResult.Reason).
 const (
-	// ASPAReasonDisabled: validation.aspa is false.
+	// ASPAReasonDisabled: ASPA is switched off for the route's peer:
+	// validation.aspa false, or aspa: false in its peer groups.
 	ASPAReasonDisabled = "ASPA disabled"
 	// ASPAReasonNoData: no RTR cache has synced at protocol version 2,
 	// the first with ASPA. Without ASPA data a path of one AS would still
@@ -89,26 +141,30 @@ const (
 	ASPAReasonNoData = "no ASPA data (no RTR v2 session)"
 )
 
-// SetASPAUnavailable stops ASPA verification, every route then getting ASPA
-// Unknown with reason, or with reason "" runs it again. It reports whether
-// that changed anything; the caller revalidates the table if so. Safe from
-// any goroutine.
-func (e *Engine) SetASPAUnavailable(reason string) (changed bool) {
-	var next *string
-	if reason != "" {
-		next = &reason
-	}
-	prev := e.aspaOff.Swap(next)
-	return (prev == nil) != (next == nil) || (prev != nil && *prev != reason)
+// SetASPAEnabled turns ASPA on or off (validation.aspa) for peers whose
+// peer groups do not set aspa. Off, routes get ASPA NotEvaluated. Safe from
+// any goroutine; raven serve sets it once, before ingest starts.
+func (e *Engine) SetASPAEnabled(on bool) { e.aspaOff.Store(!on) }
+
+// ASPAEnabled reports validation.aspa.
+func (e *Engine) ASPAEnabled() bool { return !e.aspaOff.Load() }
+
+// ASPAUsed reports whether ASPA runs for any peer: validation.aspa is on,
+// or a peer group turns it on. raven serve tracks ASPA data (SetASPAData)
+// exactly when it does, so a peer with ASPA on is never left without it.
+func (e *Engine) ASPAUsed() bool { return e.ASPAEnabled() || e.groups.TurnsASPAOn() }
+
+// SetASPAData records whether there is ASPA data to verify against: some
+// RTR cache has synced at protocol version 2. Without it, routes whose
+// peers have ASPA on get ASPA Unknown (ASPAReasonNoData). It reports
+// whether that changed anything; the caller revalidates the table if so.
+// A new Engine has data. Safe from any goroutine.
+func (e *Engine) SetASPAData(available bool) (changed bool) {
+	return e.aspaNoData.Swap(!available) != !available
 }
 
-// ASPAUnavailable returns why ASPA verification is not run, or "" if it is.
-func (e *Engine) ASPAUnavailable() string {
-	if p := e.aspaOff.Load(); p != nil {
-		return *p
-	}
-	return ""
-}
+// ASPAData reports whether there is ASPA data to verify against.
+func (e *Engine) ASPAData() bool { return !e.aspaNoData.Load() }
 
 // NewEngine creates a validation engine. sel picks each route's ASPA
 // procedure; nil selects upstream for every route.
@@ -189,6 +245,17 @@ type Trace struct {
 	Covering       []types.VRP
 	CoveringOwners []uint64
 
+	// Profile is the route's peer-group profile: the groups its peer
+	// matched and which group supplied rov, aspa and neighbor-role. Explain
+	// shows where each setting came from.
+	Profile peergroup.Profile
+	// ROVOn and ASPAOn are whether each check is switched on for the
+	// route, from its peer groups or validation.*.
+	ROVOn, ASPAOn bool
+	// Selection is the ASPA procedure the route's peer gets, and where it
+	// came from, whether or not ASPA ran; zero for an Adj-RIB-Out route.
+	Selection aspa.Selection
+
 	ASPA types.ASPAResult
 	// ASPARun is false when ASPA was not verified: an Adj-RIB-Out route,
 	// or no ASPA data or ASPA off (ASPA.Reason says which). ASPATrace and
@@ -217,12 +284,21 @@ func (e *Engine) Trace(route *types.Route) Trace {
 // nil it is validation's path, counting in raven_aspa_validations_total;
 // with tr set (Trace) nothing is counted.
 func (e *Engine) annotateInto(route *types.Route, tr *Trace) (types.ROVResult, types.ASPAResult, types.SecurityPosture) {
+	prof := e.Profile(route)
+	aspaOn, _ := prof.ASPA.Resolve(!e.aspaOff.Load())
+	if tr != nil {
+		tr.Profile, tr.ROVOn, tr.ASPAOn = prof, e.rovOn(prof), aspaOn
+		if !route.RIBType.IsAdjRIBOut() {
+			v, _ := VerificationPath(route)
+			tr.Selection = e.selection(route, v, prof)
+		}
+	}
 	// ROV
 	var rovRes types.ROVResult
 	if tr == nil {
-		rovRes = e.validateROV(route)
+		rovRes = e.validateROVFor(route, prof)
 	} else {
-		rovRes = e.traceROV(route, tr)
+		rovRes = e.traceROV(route, prof, tr)
 	}
 	if route.RIBType.IsAdjRIBOut() {
 		// An Adj-RIB-Out route is one the router sends, not one it
@@ -233,23 +309,23 @@ func (e *Engine) annotateInto(route *types.Route, tr *Trace) (types.ROVResult, t
 		a := types.ASPAResult{State: types.ASPAUnverifiable, Reason: aspaNotVerifiedOutbound}
 		return rovRes, a, types.ComputePosture(rovRes.State, a.State)
 	}
-	if why := e.ASPAUnavailable(); why != "" {
-		// Nothing to verify against: Unknown, as for a path no ASPA
-		// covers, rather than Valid paths of one AS; NotEvaluated when
-		// ASPA is switched off. Not counted in
-		// raven_aspa_validations_total: no verification ran.
-		st := types.ASPAUnknown
-		if why == ASPAReasonDisabled {
-			st = types.ASPANotEvaluated
+	if !aspaOn || e.aspaNoData.Load() {
+		// ASPA switched off for this peer (validation.aspa or its peer
+		// groups): NotEvaluated. Or on, with nothing to verify against:
+		// Unknown, as for a path no ASPA covers, rather than Valid paths
+		// of one AS. Neither is counted in raven_aspa_validations_total:
+		// no verification ran.
+		a := types.ASPAResult{State: types.ASPAUnknown, Reason: ASPAReasonNoData}
+		if !aspaOn {
+			a = types.ASPAResult{State: types.ASPANotEvaluated, Reason: ASPAReasonDisabled}
 		}
-		_, stripped := VerificationPath(route)
-		a := types.ASPAResult{State: st, Reason: why, LeadingLocalASStripped: stripped}
+		_, a.LeadingLocalASStripped = VerificationPath(route)
 		return rovRes, a, types.ComputePosture(rovRes.State, a.State)
 	}
 	// ASPA, with the procedure for the peer the route was learned from, on
 	// the path without the router's own AS in front (VerificationPath).
 	v, stripped := VerificationPath(route)
-	sel := e.selection(route, v)
+	sel := e.selection(route, v, prof)
 	var a types.ASPAResult
 	if tr == nil {
 		a = e.aspaAnnotator.ValidateSelection(v, sel)
@@ -258,7 +334,7 @@ func (e *Engine) annotateInto(route *types.Route, tr *Trace) (types.ROVResult, t
 		tr.ASPARun, tr.Verified = true, v
 	}
 	a.LeadingLocalASStripped = stripped
-	if tr == nil && int(a.Procedure) < 2 && int(a.ProcedureSource) < 3 && a.State != types.ASPANotEvaluated && int(a.State) < len(e.aspaCount[0][0]) {
+	if tr == nil && int(a.Procedure) < len(e.aspaCount) && int(a.ProcedureSource) < len(e.aspaCount[0]) && a.State != types.ASPANotEvaluated && int(a.State) < len(e.aspaCount[0][0]) {
 		e.aspaCount[a.Procedure][a.ProcedureSource][a.State].Inc()
 	}
 	// Combined posture
@@ -267,8 +343,8 @@ func (e *Engine) annotateInto(route *types.Route, tr *Trace) (types.ROVResult, t
 
 // traceROV is validateROV for Trace: against the covering VRPs and their
 // owner masks from one published index.
-func (e *Engine) traceROV(route *types.Route, tr *Trace) types.ROVResult {
-	if e.rovOff.Load() {
+func (e *Engine) traceROV(route *types.Route, p peergroup.Profile, tr *Trace) types.ROVResult {
+	if !e.rovOn(p) {
 		return rovNotEvaluated
 	}
 	var covering []types.VRP
@@ -282,23 +358,25 @@ func (e *Engine) traceROV(route *types.Route, tr *Trace) types.ROVResult {
 }
 
 // selection picks the ASPA procedure for route, v being route as
-// VerificationPath gives it.
+// VerificationPath gives it and p its peer-group profile (see
+// aspa.Selector for the precedence).
 //
 // A Loc-RIB route has no neighbor address (RFC 9069), so its procedure
 // comes from the neighbor AS, the first AS of the verified path: an
-// aspa-peers asn entry, then aspa-default-procedure. The neighbor-AS check
-// does not apply. For a best path learned over iBGP the first AS is the
+// aspa-peers asn entry, then its peer groups' neighbor-role, then
+// aspa-default-procedure. The neighbor-AS check does not apply. For a best path learned over iBGP the first AS is the
 // neighbor of the border router that learned it, not of this router; the
 // procedure is chosen for that AS all the same.
-func (e *Engine) selection(route, v *types.Route) aspa.Selection {
+func (e *Engine) selection(route, v *types.Route, p peergroup.Profile) aspa.Selection {
+	g := aspa.Group{Name: p.NeighborRole.Group, Role: p.NeighborRole.Role}
 	if route.RIBType != types.LocRIB {
-		return e.aspaSelector.Select(route.PeerAddr, route.PeerASN)
+		return e.aspaSelector.Select(g, route.PeerAddr, route.PeerASN)
 	}
 	var neighbor uint32
 	if len(v.ASPath) > 0 {
 		neighbor = v.ASPath[0]
 	}
-	return e.aspaSelector.SelectASN(neighbor)
+	return e.aspaSelector.SelectASN(g, neighbor)
 }
 
 // VerificationPath returns route as ASPA verifies it, and whether its

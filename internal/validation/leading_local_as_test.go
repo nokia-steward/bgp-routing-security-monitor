@@ -145,7 +145,7 @@ func TestNeighborCheckPassesOnStrippedPath(t *testing.T) {
 // With ASPA not run the flag still describes the path.
 func TestLeadingLocalASFlagWithASPAOff(t *testing.T) {
 	e := leadingASEngine(t, nil)
-	e.SetASPAUnavailable(ASPAReasonDisabled)
+	e.SetASPAEnabled(false)
 	r := adjRIBInRoute(types.AdjRIBInPre, locN, locL, locN, locO)
 	e.ValidateRoute(r)
 	if r.ASPA.State != types.ASPANotEvaluated || !r.ASPA.LeadingLocalASStripped {
@@ -189,12 +189,12 @@ func TestLeadingLocalASCounter(t *testing.T) {
 	if _, changed := e.Revalidated(r); changed {
 		t.Errorf("revalidation against the same stores changed the route")
 	}
-	e.SetASPAUnavailable(ASPAReasonNoData) // revalidation now has a change to make
+	e.SetASPAData(false) // revalidation now has a change to make
 	cp, changed := e.Revalidated(r)
 	if !changed || !cp.ASPA.LeadingLocalASStripped {
 		t.Errorf("revalidated: changed %v, stripped %v; want a change keeping the flag", changed, cp.ASPA.LeadingLocalASStripped)
 	}
-	e.SetASPAUnavailable("")
+	e.SetASPAData(true)
 	e.ValidateRoute(adjRIBInRoute(types.AdjRIBInPre, locN, locN, locO))
 	if got := strippedCount(t, byAddr) - before; got != 1 {
 		t.Errorf("after revalidation and an untouched path: counted %v, want still 1", got)

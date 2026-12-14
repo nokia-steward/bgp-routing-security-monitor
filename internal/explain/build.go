@@ -47,7 +47,7 @@ func (b *Builder) Explain(route *types.Route, routerName string, now time.Time) 
 		caches = b.Caches.Caches()
 	}
 	x := &builder{b: b, route: route, tr: tr, now: now.UTC(), caches: caches}
-	e := Explanation{Route: routeRef(route, routerName)}
+	e := Explanation{Route: routeRef(route, routerName), Settings: x.settings()}
 	e.Checks = []Check{x.rovCheck(), x.aspaCheck()}
 	e.Posture = posture(tr.Posture)
 	e.Hints = x.hints
@@ -442,6 +442,8 @@ func (x *builder) procedureSource(res types.ASPAResult, sel aspa.Selection, v *t
 			asn = v.ASPath[0]
 		}
 		ps.Detail = fmt.Sprintf("validation.aspa-peers entry for AS%d, neighbor-role %s", asn, sel.Role)
+	case types.ASPASourcePeerGroup:
+		ps.Detail = fmt.Sprintf("peer group %s, neighbor-role %s; no aspa-peers entry for %s", sel.Group, sel.Role, x.target(v))
 	default:
 		var setting string
 		switch x.tr.ASPADefault {
@@ -459,6 +461,51 @@ func (x *builder) procedureSource(res types.ASPAResult, sel aspa.Selection, v *t
 		}
 	}
 	return ps
+}
+
+// settings says where the route's validation settings came from (see
+// Settings).
+func (x *builder) settings() Settings {
+	p := x.tr.Profile
+	s := Settings{
+		PeerGroups: p.Groups,
+		ROV:        switchSetting(x.tr.ROVOn, p.ROV.Set, p.ROV.Group, "validation.rov"),
+		ASPA:       switchSetting(x.tr.ASPAOn, p.ASPA.Set, p.ASPA.Group, "validation.aspa"),
+	}
+	sel := x.tr.Selection
+	s.NeighborRole.Value = sel.Role
+	switch {
+	case x.route.RIBType.IsAdjRIBOut():
+		s.NeighborRole.From = "not applicable: Adj-RIB-Out"
+	case sel.Source == types.ASPASourceConfigAddress:
+		s.NeighborRole.From = "validation.aspa-peers address " + x.route.PeerAddr.Unmap().String()
+	case sel.Source == types.ASPASourceConfigASN:
+		asn := x.route.PeerASN
+		if x.route.RIBType == types.LocRIB {
+			if v, _ := validation.VerificationPath(x.route); len(v.ASPath) > 0 {
+				asn = v.ASPath[0]
+			}
+		}
+		s.NeighborRole.From = fmt.Sprintf("validation.aspa-peers asn %d", asn)
+	case sel.Source == types.ASPASourcePeerGroup:
+		s.NeighborRole.From = "peer group " + sel.Group
+	default:
+		s.NeighborRole.From = "validation.aspa-default-procedure"
+	}
+	return s
+}
+
+// switchSetting is an on/off setting: from the peer group that set it, or
+// from global.
+func switchSetting(on, set bool, group, global string) Setting {
+	s := Setting{Value: "off", From: global}
+	if on {
+		s.Value = "on"
+	}
+	if set {
+		s.From = "peer group " + group
+	}
+	return s
 }
 
 // defaultProcedureHint is the hint for a route verified with the default

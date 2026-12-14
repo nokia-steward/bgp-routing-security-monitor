@@ -22,7 +22,8 @@ func TestROVOffRTRUpdateAssignsNoROVState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.engine.SetASPAUnavailable("") // as after an RTR version 2 sync
+	s.engine.SetASPAEnabled(true)
+	s.engine.SetASPAData(true) // as after an RTR version 2 sync
 	peer := netip.MustParseAddr("192.0.2.1")
 	s.aspaStore.AddProvider(2, 64999) // route 1, path [64501 2], is a leak from upstream AS64501
 	for i := 0; i < 4; i++ {

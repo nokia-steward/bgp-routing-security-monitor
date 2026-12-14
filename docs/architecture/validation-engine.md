@@ -138,9 +138,11 @@ ASPA data arrives over RTR protocol version 2. Until an RTR cache has
 synced at version 2, RAVEN has no ASPA records to verify against, and
 verifying anyway would be misleading: a path of one AS has no hop to check
 and would verify as `Valid`, making its posture `path-only` or `secured`.
-So until then RAVEN does not verify ASPA at all. Every route's ASPA state
-is `Unknown` with the reason `no ASPA data (no RTR v2 session)`, and
-postures are `unverified`, `origin-only` or `origin-invalid`.
+So until then RAVEN does not verify ASPA at all. Every route ASPA is on for
+has ASPA state `Unknown` with the reason
+`no ASPA data (no RTR v2 session)`. With ROV on, postures are then
+`unverified`, `origin-only` or `origin-invalid`; a route with ROV off
+(`validation.rov` or its peer groups) is `not-evaluated`.
 
 The first version 2 sync turns verification on and revalidates the whole
 table, logging `ASPA verification on: an RTR cache synced at protocol
@@ -149,14 +151,25 @@ sessions carry no ASPA, verification turns off again with a WARN
 (`ASPA verification off: no RTR cache has synced at protocol version 2`)
 and another full revalidation.
 
-With `validation.aspa: false`, RAVEN never verifies ASPA: every route's
+Whether ROV and ASPA run is decided per route, from `validation.rov` and
+`validation.aspa` overridden by the peer's
+[peer groups](../user-guide/configuration.md#peer-groups). The switch and
+ASPA data are two separate facts: a route ASPA is off for is
+`NotEvaluated` whether or not there is ASPA data, and a route ASPA is on
+for is `Unknown` until there is. RAVEN tracks ASPA data whenever ASPA is on
+for some peer, so a group that turns ASPA on with `validation.aspa: false`
+gets verified routes after the first version 2 sync.
+
+With ASPA off for a route (`validation.aspa: false`, or `aspa: false` in
+its peer groups), RAVEN does not verify ASPA: its
 ASPA state is `NotEvaluated` with the reason `ASPA disabled`, which posture
 counts as `Unknown`. Neither that nor the `Unknown` without ASPA data is
 counted in `raven_aspa_validations_total`, because no verification ran.
 
-With `validation.rov: false`, RAVEN never runs ROV, on ingest, on
-revalidation after an RTR update or for the API's VRP trace: every route's
-ROV state is `NotEvaluated` with the reason `ROV disabled`. ASPA still runs.
+With ROV off for a route (`validation.rov: false`, or `rov: false` in its
+peer groups), RAVEN does not run ROV on it, on ingest, on revalidation after
+an RTR update or for the API's VRP trace: its ROV state is `NotEvaluated`
+with the reason `ROV disabled`. ASPA still runs.
 Posture is `not-evaluated`, except for a route leak (ASPA `Invalid`), for
 which ROV `NotEvaluated` counts as `NotFound`, so it is still
 `path-suspect`.

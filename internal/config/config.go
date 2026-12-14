@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"net/url"
 	"reflect"
+	"regexp"
 	"strings"
 	"time"
 
@@ -31,6 +32,29 @@ type Config struct {
 	// whose RDs (and routers, if given) match names an instance. See
 	// VRFConfig.
 	VRFs []VRFConfig `mapstructure:"vrfs"`
+	// PeerGroups set validation per BMP peer instance. A peer is matched
+	// against every entry, in order, and each setting comes from the first
+	// matching entry that sets it; settings no matching entry sets keep
+	// their validation.* values. See PeerGroupConfig.
+	PeerGroups []PeerGroupConfig `mapstructure:"peer-groups"`
+}
+
+// PeerGroupConfig is one peer-groups entry: the peer instances its Match
+// accepts, and validation settings for their routes. A setting left unset
+// (nil, or "") is taken from a later matching entry, or else from
+// validation.*.
+type PeerGroupConfig struct {
+	Name string `mapstructure:"name"`
+	// Match selects peer instances by router, VRF, RD, peer address and
+	// peer ASN. An empty Match accepts every peer. It may not use
+	// peer-groups.
+	Match scope.Config `mapstructure:"match"`
+	// ROV and ASPA turn each check on or off; nil leaves them unset.
+	ROV  *bool `mapstructure:"rov"`
+	ASPA *bool `mapstructure:"aspa"`
+	// NeighborRole is the neighbor's relationship to the monitored router,
+	// as in aspa-peers: it picks the ASPA procedure. Empty leaves it unset.
+	NeighborRole string `mapstructure:"neighbor-role"`
 }
 
 // VRFConfig names a VRF: the BMP peer instances (and Loc-RIB instances)
@@ -497,6 +521,9 @@ type CheckResult struct {
 	// Err is the first other problem: a value that does not decode or
 	// does not validate. Nil if there is none.
 	Err error
+	// Config is the decoded config when its values validate (Err nil), for
+	// checks that warn without failing; nil otherwise.
+	Config *Config
 }
 
 // OK reports whether the config would load.
@@ -523,7 +550,9 @@ func Check() CheckResult {
 	}
 	if err := validate(cfg); err != nil {
 		r.Err = fmt.Errorf("config validation failed: %w", err)
+		return r
 	}
+	r.Config = cfg
 	return r
 }
 
@@ -635,6 +664,10 @@ func validate(cfg *Config) error {
 		return err
 	}
 
+	if err := validatePeerGroups(cfg.PeerGroups, cfg.VRFs); err != nil {
+		return err
+	}
+
 	// ASPA AS_SET behavior must be valid
 	switch cfg.Validation.ASPAASSetBehavior {
 	case "unverifiable", "best-effort", "":
@@ -666,6 +699,43 @@ func validate(cfg *Config) error {
 
 	return nil
 }
+
+// validatePeerGroups checks each peer-groups entry: a valid, unique name, a
+// well-formed match that names only defined VRFs and no peer groups, and a
+// valid neighbor-role.
+func validatePeerGroups(groups []PeerGroupConfig, vrfs []VRFConfig) error {
+	known := make(map[string]bool, len(vrfs))
+	for _, v := range vrfs {
+		known[v.Name] = true
+	}
+	seen := make(map[string]bool, len(groups))
+	for i, g := range groups {
+		if !peerGroupNameRE.MatchString(g.Name) {
+			return fmt.Errorf("peer-groups[%d]: invalid name %q: use letters, digits, '.', '_' and '-'", i, g.Name)
+		}
+		if seen[g.Name] {
+			return fmt.Errorf("peer-groups[%d]: duplicate name %q", i, g.Name)
+		}
+		seen[g.Name] = true
+		if len(g.Match.PeerGroups) > 0 {
+			return fmt.Errorf("peer-groups[%d] (%s): match may not use peer-groups", i, g.Name)
+		}
+		sc, err := scope.Parse(g.Match)
+		if err != nil {
+			return fmt.Errorf("peer-groups[%d] (%s): match: %w", i, g.Name, err)
+		}
+		if err := sc.CheckVRFs(func(v string) bool { return known[v] }); err != nil {
+			return fmt.Errorf("peer-groups[%d] (%s): match: %w", i, g.Name, err)
+		}
+		if g.NeighborRole != "" && !validNeighborRoles[g.NeighborRole] {
+			return fmt.Errorf("peer-groups[%d] (%s): invalid neighbor-role %q: must be provider, customer, peer, rs or rs-client", i, g.Name, g.NeighborRole)
+		}
+	}
+	return nil
+}
+
+// peerGroupNameRE is the peer group name syntax, the same as a VRF name's.
+var peerGroupNameRE = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 // validateVRFs checks each vrfs entry: a valid, unreserved, unique name, at
 // least one RD, and well-formed RDs, RD patterns and routers.
