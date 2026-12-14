@@ -116,10 +116,10 @@ func TestSelectorDefaultSettingAndRole(t *testing.T) {
 		}
 	}
 	sel := NewSelector("upstream", []config.ASPAPeer{{ASN: 64500, NeighborRole: "provider"}})
-	if got := sel.Select(netip.MustParseAddr("192.0.2.9"), 64500); got.Role != "provider" {
+	if got := sel.Select(Group{}, netip.MustParseAddr("192.0.2.9"), 64500); got.Role != "provider" {
 		t.Errorf("role %q, want provider", got.Role)
 	}
-	if got := sel.Select(netip.MustParseAddr("192.0.2.9"), 64501); got.Role != "" {
+	if got := sel.Select(Group{}, netip.MustParseAddr("192.0.2.9"), 64501); got.Role != "" {
 		t.Errorf("default role %q, want empty", got.Role)
 	}
 	if (*Selector)(nil).DefaultSetting() != "" {

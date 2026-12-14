@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"sync"
@@ -28,6 +29,7 @@ import (
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/impact"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/metrics"
 	otelexporter "github.com/nokia-steward/bgp-routing-security-monitor/internal/otel"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/peergroup"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/routetable"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/rtr"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/rtr/store"
@@ -201,18 +203,15 @@ func New(cfg *config.Config, log *slog.Logger) (*Server, error) {
 	aspaStore := store.NewASPAStore() // ADD
 	table := routetable.New()
 	if cfg.Validation.ASPADefaultProcedure == "auto" {
-		log.Warn("aspa-default-procedure auto has no BGP Role source yet; routes from peers not in aspa-peers fall back to upstream")
+		log.Warn("aspa-default-procedure auto has no BGP Role source yet; routes from peers with no neighbor-role in aspa-peers or peer-groups fall back to upstream")
 	}
 	aspaSel := aspa.NewSelector(cfg.Validation.ASPADefaultProcedure, cfg.Validation.ASPAPeers)
 	engine := validation.NewEngine(vrpStore, aspaStore, aspaSel, table, log)
 	engine.SetROVEnabled(cfg.Validation.ROV)
-	// No ASPA verification until an RTR cache syncs at version 2 (see
-	// noteASPASource), or at all if it is disabled.
-	if cfg.Validation.ASPA {
-		engine.SetASPAUnavailable(validation.ASPAReasonNoData)
-	} else {
-		engine.SetASPAUnavailable(validation.ASPAReasonDisabled)
-	}
+	engine.SetASPAEnabled(cfg.Validation.ASPA)
+	// No ASPA data until an RTR cache syncs at version 2 (noteASPASource,
+	// which tracks it whenever ASPA runs for some peer).
+	engine.SetASPAData(false)
 
 	allowed, err := config.ParseAllowedRouters(cfg.BMP.AllowedRouters)
 	if err != nil {
@@ -258,13 +257,33 @@ func New(cfg *config.Config, log *slog.Logger) (*Server, error) {
 		return nil, err
 	}
 	srv.vrfs = vrf.NewResolver(vrfDefs, srv.bmpListen.RouterName)
-	srv.bmpListen.SetInitiationHook(srv.vrfs.Invalidate)
+
+	// Peer groups, matched on VRF names, so after the VRF resolver; both
+	// drop a router's cached results when its Initiation arrives.
+	groups, err := peergroup.New(cfg.PeerGroups, srv.vrfs.Name, srv.bmpListen.RouterName)
+	if err != nil {
+		return nil, err
+	}
+	engine.SetPeerGroups(groups)
+	srv.bmpListen.SetInitiationHook(func(router netip.Addr) {
+		srv.vrfs.Invalidate(router)
+		groups.Invalidate(router)
+	})
+	if n := peergroup.Count(cfg.PeerGroups); n.Groups > 0 {
+		// So that rov_enabled=false (validation.rov) does not read as ROV
+		// off everywhere when a group turns it on.
+		log.Info("peer groups configured", "groups", n.Groups, "set_rov", n.ROV, "set_aspa", n.ASPA, "set_neighbor_role", n.NeighborRole)
+	}
+	for _, w := range peergroup.Warnings(cfg.PeerGroups) {
+		log.Warn(w)
+	}
 	metrics.InitVRFs(srv.vrfs.Names())
 
 	// Existing API server
 	srv.bmpListen.SetAllowedRouters(allowed)
 	srv.apiSrv = api.NewServer(table, srv.bmpListen, vrpStore, log, buildinfo.Version)
 	srv.apiSrv.SetROVExplainer(engine)
+	srv.apiSrv.SetPeerProfiler(engine)
 	srv.apiSrv.SetVRFResolver(srv.vrfs)
 	srv.rtrRegistry = &rtr.Registry{}
 	srv.apiSrv.SetExplainer(&explain.Builder{Engine: engine, ASPA: aspaStore, Caches: srv.rtrRegistry})
@@ -284,6 +303,7 @@ func New(cfg *config.Config, log *slog.Logger) (*Server, error) {
 
 	// Audit endpoint
 	auditHandler := api.NewAuditHandler(table, srv.vrfs)
+	auditHandler.SetPeerProfiler(engine)
 	auditHandler.RegisterRoutes(srv.apiSrv.Mux())
 
 	return srv, nil
@@ -515,6 +535,8 @@ func (s *Server) RunContext(parent context.Context) error {
 		"bmp_listen", s.cfg.BMP.Listen,
 		"rtr_caches", len(s.cfg.RTR.Caches),
 		"rov_enabled", s.cfg.Validation.ROV,
+		"aspa_enabled", s.cfg.Validation.ASPA,
+		"peer_groups", len(s.cfg.PeerGroups),
 	)
 
 	<-ctx.Done()
@@ -693,30 +715,31 @@ func (s *Server) wireRTRClient(client *rtr.Client, addr string) {
 }
 
 // noteASPASource records whether cache addr's last sync was at RTR version 2,
-// with ASPA data. ASPA is verified while any cache's was; otherwise every
-// route's ASPA is Unknown (validation.ASPAReasonNoData). A change either way
-// revalidates the whole table: a first version 2 sync turns ASPA on for
-// routes validated without it, a cache falling back to version 1 (whose
-// session clears the ASPA data) turns it off. With validation.aspa false
-// nothing changes.
+// with ASPA data. There is ASPA data while any cache's was; otherwise the
+// routes ASPA runs for get Unknown (validation.ASPAReasonNoData). A change
+// either way revalidates the whole table: a first version 2 sync turns ASPA
+// on for routes validated without it, a cache falling back to version 1
+// (whose session clears the ASPA data) turns it off. With ASPA off for every
+// peer (validation.aspa false and no peer group turning it on) nothing
+// changes.
 func (s *Server) noteASPASource(addr string, v2 bool) {
-	if !s.cfg.Validation.ASPA {
+	if !s.engine.ASPAUsed() {
 		return
 	}
 	s.rtrMu.Lock()
 	s.rtrASPA[addr] = v2
-	reason := validation.ASPAReasonNoData
+	data := false
 	for _, ok := range s.rtrASPA {
 		if ok {
-			reason = ""
+			data = true
 			break
 		}
 	}
 	s.rtrMu.Unlock()
-	if !s.engine.SetASPAUnavailable(reason) {
+	if !s.engine.SetASPAData(data) {
 		return
 	}
-	if reason == "" {
+	if data {
 		s.log.Info("ASPA verification on: an RTR cache synced at protocol version 2", "cache", addr)
 	} else {
 		s.log.Warn("ASPA verification off: no RTR cache has synced at protocol version 2", "cache", addr)

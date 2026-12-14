@@ -24,9 +24,12 @@ type Response struct {
 
 // Explanation is why one route has its annotations.
 type Explanation struct {
-	Route   RouteRef          `json:"route"`
-	Checks  []Check           `json:"checks"` // in evaluation order
-	Posture PostureDerivation `json:"posture"`
+	Route RouteRef `json:"route"`
+	// Settings says where each validation setting the route got came
+	// from: its peer groups, aspa-peers, or validation.*.
+	Settings Settings          `json:"settings"`
+	Checks   []Check           `json:"checks"` // in evaluation order
+	Posture  PostureDerivation `json:"posture"`
 	// Hints are advice derived from the checks. Generic: any check may add
 	// its own code.
 	Hints []Hint `json:"hints,omitempty"`
@@ -51,6 +54,28 @@ type RouteRef struct {
 	ASPath            []uint32 `json:"as_path"` // as received
 	NextHop           string   `json:"next_hop"`
 	Timestamp         string   `json:"timestamp,omitempty"` // RFC 3339, UTC
+}
+
+// Settings are the validation settings a route got, each with its source.
+type Settings struct {
+	// PeerGroups are the peer groups the route's peer matched, in config
+	// order; omitted when none did.
+	PeerGroups []string `json:"peer_groups,omitempty"`
+	ROV        Setting  `json:"rov"`  // on | off
+	ASPA       Setting  `json:"aspa"` // on | off
+	// NeighborRole is the neighbor-role that chose the ASPA procedure:
+	// provider, customer, peer, rs or rs-client, or "" when none did
+	// (aspa-default-procedure chose it).
+	NeighborRole Setting `json:"neighbor_role"`
+}
+
+// Setting is one setting's value and where it came from: "peer group
+// <name>", "validation.rov", "validation.aspa", "validation.aspa-peers
+// address <addr>", "validation.aspa-peers asn <n>",
+// "validation.aspa-default-procedure", or "not applicable: Adj-RIB-Out".
+type Setting struct {
+	Value string `json:"value"`
+	From  string `json:"from"`
 }
 
 // The check kinds. A kind selects the detail type and its JSON key; later

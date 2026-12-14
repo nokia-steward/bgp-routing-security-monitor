@@ -3,6 +3,7 @@ package audit
 import (
 	"time"
 
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/peergroup"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
 )
 
@@ -34,10 +35,14 @@ type checkCounts struct {
 	// aspaCovered (any result but Unknown) and aspaUnknown: ASPA checked
 	// the route. aspaOff: validated with ASPA switched off.
 	aspaCovered, aspaUnknown, aspaOff int
+	// rovOffBy and aspaOffBy split rovOff and aspaOff by what switched the
+	// check off: a peer group's name, or "" for validation.*. Nil when
+	// Analyze had no profiles to tell.
+	rovOffBy, aspaOffBy map[string]int
 }
 
-// add counts r.
-func (c *checkCounts) add(r *types.Route) {
+// add counts r, whose peer-group profile is prof (nil: not known).
+func (c *checkCounts) add(r *types.Route, prof *peergroup.Profile) {
 	if r.SecurityPosture == "" {
 		c.pending++
 		return
@@ -49,12 +54,18 @@ func (c *checkCounts) add(r *types.Route) {
 		c.rovNotFound++
 	default:
 		c.rovOff++
+		if prof != nil {
+			c.rovOffBy = countOff(c.rovOffBy, prof.ROV)
+		}
 	}
 	switch r.ASPA.State {
 	case types.ASPAUnknown:
 		c.aspaUnknown++
 	case types.ASPANotEvaluated:
 		c.aspaOff++
+		if prof != nil {
+			c.aspaOffBy = countOff(c.aspaOffBy, prof.ASPA)
+		}
 	default:
 		c.aspaCovered++
 	}
@@ -84,4 +95,18 @@ type OffenderEntry struct {
 	Count     int      `json:"count"`
 	Posture   string   `json:"posture"`            // worst posture seen for this ASN
 	Prefixes  []string `json:"prefixes,omitempty"` // up to 5 example prefixes
+}
+
+// countOff counts one route switched off under the peer group that set
+// sw off, or under "" (validation.*) when no group set it.
+func countOff(by map[string]int, sw peergroup.Switch) map[string]int {
+	if by == nil {
+		by = map[string]int{}
+	}
+	if sw.Set && !sw.On {
+		by[sw.Group]++
+	} else {
+		by[""]++
+	}
+	return by
 }

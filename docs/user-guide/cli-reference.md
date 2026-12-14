@@ -399,8 +399,10 @@ of the ROA for `2001:db8::/32`; see
 
 ### --format wide
 
-`--format wide` adds the VRP that decided each route's ROV result, and
-three columns that explain its ASPA result:
+`--format wide` adds the VRP that decided each route's ROV result, three
+columns that explain its ASPA result, and the peer groups the route's peer
+matched (shown here without that last column, which is `-` for every
+route of a config without `peer-groups`):
 
 ```text
 PREFIX                    ROUTER     PEER                             RIB             ORIGIN   ROV       ASPA     POSTURE       VRP                        ASPA PROCEDURE  PROCEDURE SOURCE  FAILING HOP
@@ -415,8 +417,9 @@ PREFIX                    ROUTER     PEER                             RIB       
 |---|---|
 | `VRP` | The VRP that decided the route's ROV result, as `prefix-maxLength ASn`, or `-` when none covers it (`NotFound`). For `Valid`, the VRP that matched; for an `Invalid` route the one its `rov_reason` names (see [ROV reasons](#rov-reasons)) |
 | `ASPA PROCEDURE` | `upstream` or `downstream`: the verification procedure RAVEN used for this route |
-| `PROCEDURE SOURCE` | Where the procedure came from: `config-address` (an `aspa-peers` entry for the peer address), `config-asn` (an `aspa-peers` entry for the peer ASN; for a Loc-RIB route, for the neighbor AS in its path) or `default` (`aspa-default-procedure`) |
+| `PROCEDURE SOURCE` | Where the procedure came from: `config-address` (an `aspa-peers` entry for the peer address), `config-asn` (an `aspa-peers` entry for the peer ASN; for a Loc-RIB route, for the neighbor AS in its path), `peer-group` (the `neighbor-role` of one of the peer's [peer groups](configuration.md#peer-groups)) or `default` (`aspa-default-procedure`) |
 | `FAILING HOP` | For an ASPA `Invalid`, the hop that failed, as `customer->provider`: the customer AS's ASPA record does not list that provider. `-` when no hop failed |
+| `PEER GROUPS` | The [peer groups](configuration.md#peer-groups) the route's peer matched, in config order, comma-separated; `-` for none. `raven explain` says which one supplied each setting |
 
 In the example, the first route is a leak: AS64501's ASPA record does not
 list AS64500, so the hop `64501->64500` fails. The third route is `Invalid`
@@ -564,6 +567,7 @@ above, from `raven routes --rib loc-rib --format json`:
 | `peer_type` | The BMP peer type: `global`, `rd`, `local`, or `loc-rib` for a Loc-RIB route (RFC 9069) |
 | `peer` | The BGP peer's address; `0.0.0.0` for a Loc-RIB route |
 | `peer_asn` | The BGP peer's ASN; the router's own AS for a Loc-RIB route |
+| `peer_groups` | The [peer groups](configuration.md#peer-groups) the route's peer matched, in config order. Omitted when it matched none |
 | `path_id` | The ADD-PATH path identifier (RFC 7911). Omitted when ADD-PATH is not in effect for that peer and address family |
 | `rib` | The RIB the route is in: `adj-rib-in-pre`, `adj-rib-in-post`, `loc-rib`, `adj-rib-out-pre` or `adj-rib-out-post`, always one of the RIBs you asked for with `--rib` (the default view's without it) |
 | `origin_asn` | The origin AS (RFC 6811 §2): the last AS of the AS_PATH's final AS_SEQUENCE, or the router's own AS for an empty AS_PATH or one ending in a confederation segment (see [The origin AS](../architecture/validation-engine.md#the-origin-as)). `0` when the route has no origin (a path ending in an AS_SET, origin NONE) or RAVEN does not know the router's AS. The table shows `-` |
@@ -571,14 +575,14 @@ above, from `raven routes --rib loc-rib --format json`:
 | `next_hop` | The BGP next hop |
 | `communities` | The route's BGP communities (RFC 1997) as `high:low`, for example `65535:666` (BLACKHOLE, RFC 7999). Omitted when it has none |
 | `large_communities` | The route's large communities (RFC 8092) as `global:local1:local2`, for example `6695:1911:172`. Omitted when it has none |
-| `rov` | `Valid`, `Invalid` or `NotFound`; `NotEvaluated` with `validation.rov: false` (`rov_reason` `ROV disabled`) |
+| `rov` | `Valid`, `Invalid` or `NotFound`; `NotEvaluated` with ROV switched off for the peer, by `validation.rov: false` or a peer group's `rov: false` (`rov_reason` `ROV disabled`) |
 | `rov_reason` | Why ROV reached its result, naming the VRP that decided it (see [ROV reasons](#rov-reasons)) |
 | `rov_reason_code` | The reason as a code: `valid`, `not_found`, `invalid_length`, `invalid_origin`, `invalid_as0` or `invalid_as_set`. Omitted for a route restored from a snapshot that RAVEN has not revalidated yet |
 | `rov_vrps` | The VRPs covering the route, split as Routinator's validity API splits them: `matched` (the route's origin AS, maxLength at least its prefix length), `unmatched_as` (another AS, AS0 included) and `unmatched_length` (the route's origin AS, maxLength shorter than its prefix). Each entry is `{prefix, asn, max_length}`. Each list shows at most 16 VRPs; a longer one has its full length in `matched_count`, `unmatched_as_count` or `unmatched_length_count`, which are omitted otherwise |
 | `rov_deciding_vrp` | `{prefix, asn, max_length}`: the VRP `rov_reason` names, the `VRP` column of `--format wide`. Omitted for `not_found` |
-| `aspa` | `Valid`, `Invalid`, `Unknown` or `Unverifiable`; `NotEvaluated` with `validation.aspa: false` (`aspa_reason` `ASPA disabled`) |
+| `aspa` | `Valid`, `Invalid`, `Unknown` or `Unverifiable`; `NotEvaluated` with ASPA switched off for the peer, by `validation.aspa: false` or a peer group's `aspa: false` (`aspa_reason` `ASPA disabled`) |
 | `aspa_procedure` | `upstream` or `downstream` |
-| `aspa_procedure_source` | `config-address`, `config-asn` or `default` |
+| `aspa_procedure_source` | `config-address`, `config-asn`, `peer-group` or `default` |
 | `aspa_reason` | Why ASPA reached its result when no hop explains it: the neighbor-AS check failed; or RAVEN did not verify the route because it is an Adj-RIB-Out route, its AS_PATH has confederation segments, an AS_SET (`not ASPA-verified: AS_PATH segment 2 is an AS_SET {64500 64501}`) or is empty, RAVEN has no ASPA data yet (`no ASPA data (no RTR v2 session)`) or ASPA is disabled (`ASPA disabled`). Omitted otherwise |
 | `aspa_failing_hop` | `{customer_asn, provider_asn}`: the hop that made ASPA `Invalid`. Omitted when no hop failed |
 | `posture` | The combined [security posture](security-postures.md) |
@@ -645,7 +649,19 @@ raven explain --prefix <prefix> [--peer <addr>] [--router <name|addr>] [--rib <r
 | `--format` | `table` (default) or `json`, the answer of `/api/v1/routes/explain` |
 
 There is one section per matching route: a prefix heard from three peers has
-three. RAVEN validates each route again against the current RPKI data. If the
+three. When the route's peer matched [peer groups](configuration.md#peer-groups),
+the section names them and where each setting came from:
+
+```text
+  peer groups mobile-no-rov, mobile-customers
+    rov off from peer group mobile-no-rov   aspa on from validation.aspa   neighbor-role customer from peer group mobile-customers
+```
+
+`--format json` has the same in `settings`, for every route:
+`peer_groups`, and `rov`, `aspa` and `neighbor_role`, each a `value` and
+where it came `from` (`peer group <name>`, `validation.rov`,
+`validation.aspa`, `validation.aspa-peers address <addr>`,
+`validation.aspa-peers asn <n>`, `validation.aspa-default-procedure`). RAVEN validates each route again against the current RPKI data. If the
 stored annotation differs, because revalidation after an RTR update has not
 reached the route yet, the section says so and shows the stored states. A
 prefix with no route exits 1.
@@ -1117,6 +1133,38 @@ raven version
 ```text
 raven version v0.1.0 (commit: abc1234, built: 2026-04-15T00:00:00Z)
 ```
+
+---
+
+## raven config check
+
+Check a config file the way `raven serve` loads it, without starting the
+daemon. See
+[Unknown keys and `raven config check`](configuration.md#unknown-keys-and-raven-config-check)
+for which file it reads and what it reports.
+
+```bash
+raven config check --config /etc/raven/raven.yaml
+```
+
+It prints every unknown key and the first invalid value, then the warnings
+`raven serve` logs at startup about the config: a
+[peer group](configuration.md#peer-groups) that can never supply a setting
+(it sets none, or an earlier group covering every peer it matches already
+sets each of its settings):
+
+```text
+/etc/raven/raven.yaml: warning: peer group "mobile" never supplies a setting: rov by "all", earlier groups that match every peer it matches
+/etc/raven/raven.yaml: OK, 1 warning
+```
+
+| Exit code | When |
+|---|---|
+| `0` | `raven serve` would accept the config: `file: OK`, or `file: OK, N warnings` |
+| `1` | Unknown keys or an invalid value (`raven serve` would not start), or no config file to check |
+
+Warnings never change the exit code, and there is no `--strict` flag (or
+other option) that makes them fail the check.
 
 ---
 
