@@ -31,31 +31,31 @@ func TestSelector_Precedence(t *testing.T) {
 			// The address entry wins over the ASN entry for the same peer.
 			name: "address beats asn",
 			addr: addrA, asn: 64500,
-			want: Selection{types.ASPAUpstream, types.ASPASourceConfigAddress, true, "customer"},
+			want: Selection{types.ASPAUpstream, types.ASPASourceConfigAddress, true, "customer", ""},
 		},
 		{
 			// Another session of AS64500 without its own address entry gets
 			// the ASN-mapped role.
 			name: "asn entry for other session",
 			addr: addrB, asn: 64500,
-			want: Selection{types.ASPADownstream, types.ASPASourceConfigASN, true, "provider"},
+			want: Selection{types.ASPADownstream, types.ASPASourceConfigASN, true, "provider", ""},
 		},
 		{
 			name: "unmapped peer uses default",
 			addr: addrB, asn: 64999,
-			want: Selection{types.ASPAUpstream, types.ASPASourceDefault, false, ""},
+			want: Selection{types.ASPAUpstream, types.ASPASourceDefault, false, "", ""},
 		},
 		{
 			// IPv4-mapped config address matches BMP's 4-byte IPv4 address;
 			// rs never gets the neighbor-AS check.
 			name: "mapped address, rs role",
 			addr: netip.MustParseAddr("192.0.2.3"), asn: 64999,
-			want: Selection{types.ASPAUpstream, types.ASPASourceConfigAddress, false, "rs"},
+			want: Selection{types.ASPAUpstream, types.ASPASourceConfigAddress, false, "rs", ""},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := sel.Select(tt.addr, tt.asn); got != tt.want {
+			if got := sel.Select(Group{}, tt.addr, tt.asn); got != tt.want {
 				t.Fatalf("Select = %+v, want %+v", got, tt.want)
 			}
 		})
@@ -64,13 +64,13 @@ func TestSelector_Precedence(t *testing.T) {
 
 func TestSelector_RolesAndDefaults(t *testing.T) {
 	for role, want := range map[string]Selection{
-		"provider":  {types.ASPADownstream, types.ASPASourceConfigASN, true, "provider"},
-		"customer":  {types.ASPAUpstream, types.ASPASourceConfigASN, true, "customer"},
-		"peer":      {types.ASPAUpstream, types.ASPASourceConfigASN, true, "peer"},
-		"rs":        {types.ASPAUpstream, types.ASPASourceConfigASN, false, "rs"},
-		"rs-client": {types.ASPAUpstream, types.ASPASourceConfigASN, true, "rs-client"},
+		"provider":  {types.ASPADownstream, types.ASPASourceConfigASN, true, "provider", ""},
+		"customer":  {types.ASPAUpstream, types.ASPASourceConfigASN, true, "customer", ""},
+		"peer":      {types.ASPAUpstream, types.ASPASourceConfigASN, true, "peer", ""},
+		"rs":        {types.ASPAUpstream, types.ASPASourceConfigASN, false, "rs", ""},
+		"rs-client": {types.ASPAUpstream, types.ASPASourceConfigASN, true, "rs-client", ""},
 	} {
-		got := NewSelector("upstream", []config.ASPAPeer{{ASN: 1, NeighborRole: role}}).Select(addrA, 1)
+		got := NewSelector("upstream", []config.ASPAPeer{{ASN: 1, NeighborRole: role}}).Select(Group{}, addrA, 1)
 		if got != want {
 			t.Errorf("role %s: Select = %+v, want %+v", role, got, want)
 		}
@@ -79,12 +79,12 @@ func TestSelector_RolesAndDefaults(t *testing.T) {
 		"upstream": types.ASPAUpstream, "downstream": types.ASPADownstream,
 		"auto": types.ASPAUpstream, "": types.ASPAUpstream,
 	} {
-		got := NewSelector(def, nil).Select(addrA, 1)
+		got := NewSelector(def, nil).Select(Group{}, addrA, 1)
 		if got != (Selection{Procedure: want, Source: types.ASPASourceDefault}) {
 			t.Errorf("default %q: Select = %+v, want %s from default", def, got, want)
 		}
 	}
-	if got := (*Selector)(nil).Select(addrA, 1); got != (Selection{}) {
+	if got := (*Selector)(nil).Select(Group{}, addrA, 1); got != (Selection{}) {
 		t.Errorf("nil Selector: Select = %+v, want upstream default", got)
 	}
 }
@@ -95,9 +95,9 @@ func TestSelector_SelectDoesNotAllocate(t *testing.T) {
 		{Address: "192.0.2.1", NeighborRole: "customer"},
 	})
 	if n := testing.AllocsPerRun(100, func() {
-		sel.Select(addrA, 64500)
-		sel.Select(addrB, 64500)
-		sel.Select(addrB, 1)
+		sel.Select(Group{}, addrA, 64500)
+		sel.Select(Group{}, addrB, 64500)
+		sel.Select(Group{}, addrB, 1)
 	}); n != 0 {
 		t.Fatalf("Select allocates %v times per run, want 0", n)
 	}
@@ -170,7 +170,7 @@ func TestValidateSelection(t *testing.T) {
 				PeerASN:  tt.peerASN,
 				ASPath:   tt.path,
 			}
-			got := a.ValidateSelection(route, sels.Select(route.PeerAddr, route.PeerASN))
+			got := a.ValidateSelection(route, sels.Select(Group{}, route.PeerAddr, route.PeerASN))
 			if got.State != tt.want || got.Procedure != tt.wantProc || got.ProcedureSource != tt.wantSource {
 				t.Fatalf("got %s/%s/%s, want %s/%s/%s", got.State, got.Procedure, got.ProcedureSource,
 					tt.want, tt.wantProc, tt.wantSource)

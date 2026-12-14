@@ -4,6 +4,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/peergroup"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
 )
 
@@ -40,9 +41,12 @@ func worse(a, b string) bool {
 // address instead. Both are compared with IPv4-mapped forms unmapped, as
 // the API filter does. An empty address matches all routes. vrfOf names a
 // peer instance's VRF for its row (vrf.Resolver.OfPeer); nil names
-// distinguisher 0 global and every other one "". It is a pure function: no
-// I/O, no side-effects, safe to call from tests.
-func Analyze(addr string, rib types.RIBType, routes []*types.Route, vrfOf func(types.PeerRef) string) *RouterAuditReport {
+// distinguisher 0 global and every other one "". profileOf gives a route's
+// peer-group profile, so the recommendations can name the groups that
+// switched ROV or ASPA off; nil names none. It is a pure function: no I/O,
+// no side-effects, safe to call from tests.
+func Analyze(addr string, rib types.RIBType, routes []*types.Route, vrfOf func(types.PeerRef) string,
+	profileOf func(*types.Route) peergroup.Profile) *RouterAuditReport {
 	if vrfOf == nil {
 		vrfOf = func(p types.PeerRef) string {
 			if p.Distinguisher == 0 {
@@ -102,7 +106,12 @@ func Analyze(addr string, rib types.RIBType, routes []*types.Route, vrfOf func(t
 		posture := string(types.PostureOf(r)) // pending if never validated
 
 		report.PostureSummary[posture]++
-		report.checks.add(r)
+		var prof *peergroup.Profile
+		if profileOf != nil {
+			p := profileOf(r)
+			prof = &p
+		}
+		report.checks.add(r, prof)
 
 		if rovCovered(r) {
 			rovCov++

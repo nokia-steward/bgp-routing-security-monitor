@@ -19,6 +19,7 @@ import (
 
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/bmp"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/metrics"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/peergroup"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/routetable"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/rtr/store"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/scope"
@@ -45,7 +46,11 @@ type RouteResponse struct {
 	PeerType string `json:"peer_type"`
 	PeerAddr string `json:"peer"`
 	PeerASN  uint32 `json:"peer_asn"`
-	PathID   uint32 `json:"path_id,omitempty"` // ADD-PATH path identifier
+	// PeerGroups are the peer-groups entries the route's peer matched, in
+	// config order; omitted when it matched none. raven explain says which
+	// of them supplied each setting.
+	PeerGroups []string `json:"peer_groups,omitempty"`
+	PathID     uint32   `json:"path_id,omitempty"` // ADD-PATH path identifier
 	// RIB is the route's RIB: adj-rib-in-pre, adj-rib-in-post, loc-rib,
 	// adj-rib-out-pre or adj-rib-out-post.
 	RIB       string   `json:"rib"`
@@ -70,7 +75,8 @@ type RouteResponse struct {
 	ROVDecidingVRP *VRPResponse     `json:"rov_deciding_vrp,omitempty"`
 	ASPA           string           `json:"aspa"`
 	// ASPAProcedure is upstream or downstream; ASPAProcedureSource says
-	// whether it came from an aspa-peers entry or the default.
+	// where it came from: config-address or config-asn (aspa-peers),
+	// peer-group, or default.
 	ASPAProcedure       string `json:"aspa_procedure"`
 	ASPAProcedureSource string `json:"aspa_procedure_source"`
 	ASPAReason          string `json:"aspa_reason,omitempty"`
@@ -226,6 +232,9 @@ type Server struct {
 	// rov explains listed routes' ROV (rov_vrps): the validation engine in
 	// raven serve, so that it is off while ROV is; nil without a VRP store.
 	rov ROVExplainer
+	// profiles resolves each route's peer-group profile (SetPeerProfiler);
+	// nil, none.
+	profiles PeerProfiler
 	// explainer serves /api/v1/routes/explain; nil answers 501.
 	explainer RouteExplainer
 	// impact serves /api/v1/rtr/impact; nil answers 501.
@@ -760,6 +769,9 @@ func routeToResponse(r *types.Route, routerName string) RouteResponse {
 func (s *Server) routeResponse(r *types.Route, routerName string) RouteResponse {
 	rr := routeToResponse(r, routerName)
 	rr.VRF = s.vrfs.Of(r)
+	if s.profiles != nil {
+		rr.PeerGroups = s.profiles.Profile(r).Groups
+	}
 	if s.rov != nil {
 		if e, ok := s.rov.ExplainROV(r); ok {
 			addVRPTrace(&rr, e)
@@ -777,6 +789,16 @@ type ROVExplainer interface {
 // SetROVExplainer replaces the VRP trace's source, so that it follows the
 // validation engine's ROV switch. raven serve passes its engine.
 func (s *Server) SetROVExplainer(e ROVExplainer) { s.rov = e }
+
+// PeerProfiler resolves a route's peer-group profile: the groups its peer
+// matched and the settings they supply (validation.Engine.Profile).
+type PeerProfiler interface {
+	Profile(*types.Route) peergroup.Profile
+}
+
+// SetPeerProfiler sets where routes' peer_groups come from. raven serve
+// passes its engine.
+func (s *Server) SetPeerProfiler(p PeerProfiler) { s.profiles = p }
 
 // annotatorExplainer explains every route against a VRP store: the VRP
 // trace without a validation engine, ROV always on.

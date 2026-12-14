@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/config"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/peergroup"
 )
 
 // newConfigCmd is `raven config`, for working with the config file without
@@ -25,7 +26,10 @@ the way raven serve does and prints every problem raven serve would stop on:
 each unknown key with its path and line, then the first invalid value.
 RAVEN_* environment variables apply, as they do for raven serve.
 
-It exits 0 when raven serve would accept the config, and 1 otherwise.`,
+It also prints the warnings raven serve logs at startup about the config:
+a peer group that can never supply a setting. Warnings do not fail the
+check: it exits 0 when raven serve would accept the config, warnings or
+not, and 1 otherwise.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runConfigCheck(cmd.OutOrStdout())
@@ -49,8 +53,20 @@ func runConfigCheck(w io.Writer) error {
 	if r.Err != nil {
 		fmt.Fprintf(w, "%s: %v\n", r.File, r.Err)
 	}
+	// What raven serve warns about at startup, from the same checks.
+	var warnings []string
+	if r.Config != nil {
+		warnings = peergroup.Warnings(r.Config.PeerGroups)
+	}
+	for _, wn := range warnings {
+		fmt.Fprintf(w, "%s: warning: %s\n", r.File, wn)
+	}
 	if r.OK() {
-		fmt.Fprintf(w, "%s: OK\n", r.File)
+		if n := len(warnings); n > 0 {
+			fmt.Fprintf(w, "%s: OK, %s\n", r.File, plural(n, "warning", "warnings"))
+		} else {
+			fmt.Fprintf(w, "%s: OK\n", r.File)
+		}
 		return nil
 	}
 	var parts []string

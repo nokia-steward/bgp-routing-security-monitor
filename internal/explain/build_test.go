@@ -360,7 +360,7 @@ func TestExplainDefaultSettingAndLocRIB(t *testing.T) {
 func TestExplainNoASPAData(t *testing.T) {
 	f := newFixture(t, "upstream", nil)
 	f.cache[1].ProtocolVersion = 1
-	f.engine.SetASPAUnavailable(validation.ASPAReasonNoData)
+	f.engine.SetASPAData(false)
 	a := check(t, f.explain(t, frrRoute("145.102.136.0/22", 65001, 65000, 1199)), KindASPA)
 	got := supplied(a.Provenance)
 	if a.State != "Unknown" || a.ReasonCode != "no_aspa_data" || len(got) != 1 ||
