@@ -53,9 +53,11 @@
             "unverifiable",
             "secured",
             "origin-only",
-            "path-suspect",
             "path-only",
             "unverified",
+            "not-evaluated",
+            "pending",
+            "path-suspect",
             "origin-invalid"
           ],
           "description": "State before. ROV and ASPA states are snake_case; postures keep their names."
@@ -70,9 +72,11 @@
             "unverifiable",
             "secured",
             "origin-only",
-            "path-suspect",
             "path-only",
             "unverified",
+            "not-evaluated",
+            "pending",
+            "path-suspect",
             "origin-invalid"
           ],
           "description": "State after."

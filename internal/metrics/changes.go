@@ -3,6 +3,8 @@ package metrics
 import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
 )
 
 // Route state changes, watch delivery, the RTR bulk guard and RTR session
@@ -18,7 +20,8 @@ const (
 var (
 	// Posture transitions of routes already in the table, as published to
 	// watch and the event engine. A new route is not a transition. Labels:
-	// source (bmp, rtr), from and to (Postures).
+	// source (bmp, rtr), from and to (Postures but pending: a route not
+	// validated yet has no posture to change from or to).
 	RoutePostureChangesTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "raven_route_posture_changes_total",
 		Help: "Total security posture transitions of routes in the table, by source (bmp, rtr) and posture before and after.",
@@ -79,7 +82,7 @@ func init() {
 	for _, source := range []string{SourceBMP, SourceRTR} {
 		for _, from := range Postures {
 			for _, to := range Postures {
-				if from != to {
+				if from != to && from != string(types.PosturePending) && to != string(types.PosturePending) {
 					RoutePostureChangesTotal.WithLabelValues(source, from, to)
 				}
 			}

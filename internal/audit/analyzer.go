@@ -10,14 +10,25 @@ import (
 const maxOffenders = 10
 const maxOffenderPrefixes = 5
 
-// postureOrder maps a posture string to a severity rank (lower = worse).
-var postureOrder = map[string]int{
-	"origin-invalid": 0,
-	"path-suspect":   1,
-	"path-only":      2,
-	"unverified":     3,
-	"origin-only":    4,
-	"secured":        5,
+// rovCovered reports whether ROV checked r and found it covered: Valid or
+// Invalid. NotFound is checked and not covered; NotEvaluated (ROV switched
+// off, or a route not validated yet) was not checked, so it is not
+// coverage either, as the posture summary counts it apart (not-evaluated,
+// pending).
+func rovCovered(r *types.Route) bool {
+	return r.ROV.State == types.ROVValid || r.ROV.State == types.ROVInvalid
+}
+
+// aspaCovered reports whether ASPA verification found records for r's path:
+// any state but Unknown (no records) and NotEvaluated (ASPA switched off,
+// or a route not validated yet).
+func aspaCovered(r *types.Route) bool {
+	return r.ASPA.State != types.ASPAUnknown && r.ASPA.State != types.ASPANotEvaluated
+}
+
+// worse reports whether posture a is worse than b (types.PostureRank).
+func worse(a, b string) bool {
+	return types.PostureRank(types.SecurityPosture(a)) > types.PostureRank(types.SecurityPosture(b))
 }
 
 // Analyze computes a RouterAuditReport for the given address from the routes
@@ -85,21 +96,19 @@ func Analyze(addr string, rib types.RIBType, routes []*types.Route, vrfOf func(t
 	}
 	offenders := make(map[uint32]*offenderAccum)
 
-	var rovCovered, aspaCovered int
+	var rovCov, aspaCov int
 
 	for _, r := range local {
-		posture := string(r.SecurityPosture)
-		if posture == "" {
-			posture = "unverified"
-		}
+		posture := string(types.PostureOf(r)) // pending if never validated
 
 		report.PostureSummary[posture]++
+		report.checks.add(r)
 
-		if r.ROV.State != types.ROVNotFound {
-			rovCovered++
+		if rovCovered(r) {
+			rovCov++
 		}
-		if r.ASPA.State != types.ASPAUnknown {
-			aspaCovered++
+		if aspaCovered(r) {
+			aspaCov++
 		}
 
 		peerKey := r.Peer()
@@ -112,10 +121,10 @@ func Analyze(addr string, rib types.RIBType, routes []*types.Route, vrfOf func(t
 		pa := peers[peerKey]
 		pa.total++
 		pa.postures[posture]++
-		if r.ROV.State != types.ROVNotFound {
+		if rovCovered(r) {
 			pa.rovCov++
 		}
-		if r.ASPA.State != types.ASPAUnknown {
+		if aspaCovered(r) {
 			pa.aspaCov++
 		}
 
@@ -131,7 +140,7 @@ func Analyze(addr string, rib types.RIBType, routes []*types.Route, vrfOf func(t
 					offenders[asn] = off
 				}
 				off.count++
-				if off.posture == "" || postureOrder[posture] < postureOrder[off.posture] {
+				if off.posture == "" || worse(posture, off.posture) {
 					off.posture = posture
 				}
 				if len(off.prefixes) < maxOffenderPrefixes {
@@ -142,8 +151,8 @@ func Analyze(addr string, rib types.RIBType, routes []*types.Route, vrfOf func(t
 	}
 
 	total := len(local)
-	report.ROVCoverage = float64(rovCovered) / float64(total)
-	report.ASPACoverage = float64(aspaCovered) / float64(total)
+	report.ROVCoverage = float64(rovCov) / float64(total)
+	report.ASPACoverage = float64(aspaCov) / float64(total)
 
 	for peerKey, pa := range peers {
 		pr := PeerAuditReport{

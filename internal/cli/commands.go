@@ -150,9 +150,10 @@ var statusCmd = &cobra.Command{
 	},
 }
 
-// postureOrder is the order raven status lists postures in, best first. It
-// listed them in map order, which changed from one run to the next.
-var postureOrder = []string{"secured", "path-only", "origin-only", "unverified", "path-suspect", "origin-invalid"}
+// postureOrder is the order raven status lists postures in, best first
+// (types.Postures). It listed them in map order, which changed from one run
+// to the next.
+var postureOrder = types.PostureStrings()
 
 // ribOrder is the order raven status lists RIBs in.
 var ribOrder = []string{"adj-rib-in-pre", "adj-rib-in-post", "loc-rib", "adj-rib-out-pre", "adj-rib-out-post"}

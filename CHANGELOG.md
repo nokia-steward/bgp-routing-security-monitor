@@ -18,6 +18,25 @@ the entries below.
   `/api/v1/watch`, `raven routes --format json`, `raven watch` output,
   webhook payloads and snapshots that only expect the earlier values must
   accept it (see Changed).
+- Two new posture values, `not-evaluated` (ROV switched off, no leak) and
+  `pending` (a route not validated yet), in `/api/v1/routes`,
+  `/api/v1/watch`, `/api/v1/status` `by_posture`, `raven routes`,
+  `raven status` and `raven audit` output, `raven_routes_total{posture}`
+  and `raven_adj_rib_out_routes_total{posture}`, and the posture `from` and
+  `to` of `/api/v1/rtr/impact` (`schema/rtr-impact.v1.json`).
+  `not-evaluated` is also in webhook payloads, `raven watch` and snapshots;
+  `pending` never is (no event has it, and it is never stored). Consumers
+  must accept both. With `validation.rov: false`, routes that were
+  `unverified` or `path-only` are now `not-evaluated`. A route not
+  validated yet now counts as `pending` where it counted as `unverified`.
+  `raven status` lists postures in the canonical order, `origin-only`
+  before `path-only` (see Added and Changed).
+- `raven check stealthy` has a new RIB state, `UNCHECKED`, for a route
+  RPKI did not check (`not-evaluated` or `pending`), which read as `CLEAN`;
+  a `secured` or `path-only` route now reads as `CLEAN` where it read as
+  `SUSPICIOUS`. Only the `RIB state` line and `rib_state` in the JSON
+  change: the verdict and the exit code do not depend on them (see Changed
+  and Fixed).
 - New alerts RavenEventsDropped and RavenRTRDivergenceFilesNotWritten in
   `deploy/prometheus/raven-alerts.yml`; reload the rules.
 - `raven rtr monitor` NDJSON gains fields within `schema_version` 1: `sync`
@@ -155,6 +174,27 @@ the entries below.
   written, with promtool tests and an entry in `deploy/README.md`.
 - `raven rtr dump` writes the VRPs and ASPAs that an RTR cache serves at its first complete sync as JSON, in the layout of Routinator's `json` output, sorted and without duplicates, so that two caches compare with a plain diff. The metadata has the cache, the session ID, the serial, the RTR version, the time and the `data_fingerprint` of the monitor's telemetry; below RTR version 2 the `aspas` list is left out and the metadata says that ASPAs were unavailable.
 - BGP Roles (RFC 9234): RAVEN reads the role each side of a BGP session announced in its OPEN, from the BMP Peer Up, and shows it in `raven peers`, in `/api/v1/peers` (`local_role`, `remote_role`) and in the `BMP peer up` log line; it does not use the roles for ASPA yet.
+- Posture `not-evaluated`: ROV was not run (the ROV state
+  [`NotEvaluated`](#changed), with `validation.rov: false`) and ASPA found
+  no leak. It is a config choice, so it is counted apart from `unverified`,
+  which means RPKI was checked and covers nothing. A leak (ASPA `Invalid`)
+  is still `path-suspect`, with ROV read as `NotFound`. `raven explain`
+  shows it as matrix row 8. See
+  [Security Postures](docs/user-guide/security-postures.md#not-evaluated).
+- Posture `pending`: a route not validated yet. It is never stored on a
+  route; a route with no posture yet is shown and counted as `pending`
+  (`/api/v1/routes`, `--posture pending`, `raven status`, `raven audit`,
+  `raven_routes_total`). Posture rules (`posture`, `posture_change`) refuse
+  it, since no event has it: a route is validated before its event.
+  `raven_route_posture_changes_total` has no `pending` series. See
+  [Security Postures](docs/user-guide/security-postures.md#pending).
+- One ordered list of postures, best to worst (secured, origin-only,
+  path-only, unverified, not-evaluated, pending, path-suspect,
+  origin-invalid), in `internal/types`: metric label values, `raven status`
+  and `raven audit` order, the values posture rules accept, the audit's
+  worst posture and `raven check stealthy`'s RIB states all come from it,
+  and tests fail when a posture is missing from it or from
+  `schema/rtr-impact.v1.json`.
 
 ### Changed
 - SIGUSR1 no longer ends `raven rtr monitor` (Go's default). With several
@@ -183,10 +223,18 @@ the entries below.
   and ASPA both on, nothing changes. A route that was never validated can
   no longer read as `Valid`: that was the zero value before, and a snapshot
   state RAVEN does not recognise now reads as `NotEvaluated` too. For
-  posture, ASPA `NotEvaluated` counts as `Unknown` and ROV `NotEvaluated`
-  as `NotFound`, so a route leak with ROV off is `path-suspect`.
+  posture, ASPA `NotEvaluated` counts as `Unknown`, and ROV `NotEvaluated`
+  gives the posture `not-evaluated` (see Added), except that a route leak
+  with ROV off is `path-suspect` (ROV read as `NotFound`).
   `raven_aspa_validations_total` has no `NotEvaluated` series: no
   verification ran.
+- `raven status` lists postures in the canonical order (see Added):
+  `origin-only` now comes before `path-only`. `raven audit` lists every
+  posture in that order; it left out any posture not in its own list.
+- `raven check stealthy` shows `UNCHECKED` as the RIB state of a route RPKI
+  did not check (posture `not-evaluated` or `pending`, or an empty posture
+  from an older daemon), which it showed as `CLEAN`: an unchecked route is
+  neither clean nor suspicious. The verdict and the exit code do not change.
 - The event engine matches each event against the rules before queueing it,
   and queues only events that match a rule with an action. A router's
   initial dump, every route of which is an event, could fill the
@@ -230,6 +278,26 @@ the entries below.
   the running process's environment, and the Docker flag.
 
 ### Fixed
+- `raven check stealthy` showed a `secured` or `path-only` route's RIB state
+  as `SUSPICIOUS` (`posture=secured`): only `origin-only` and `unverified`
+  were known clean. Both are `CLEAN` now.
+- `raven audit` counted routes ROV did not check (ROV `NotEvaluated`:
+  `validation.rov: false`, or not validated yet) as ROV-covered, and routes
+  with ASPA `NotEvaluated` as ASPA-covered. Coverage, overall and per peer,
+  now counts only ROV `Valid`/`Invalid` and ASPA results other than
+  `Unknown`, so it agrees with the posture summary. Its recommendations to
+  connect an RTR cache, add caches, or enable an RTR v2 cache now look
+  only at routes ROV or ASPA checked (`NotFound`, ASPA `Unknown`), so they
+  no longer fire when ROV or ASPA is switched off by config or when routes
+  are pending (before the first RTR sync, say). Instead, the audit says
+  that ROV or ASPA is off for N routes by config, or that N routes are not
+  validated yet, and a report with only pending routes no longer says the
+  posture looks healthy.
+- The OpenTelemetry `raven.peer.routes` metric gave every count the
+  posture `unverified`. Each peer's routes are now counted by their real
+  posture (`pending` if not validated yet), one series per RIB and
+  posture; Adj-RIB-In pre-policy reports every posture, at 0 when it has
+  none. Sum over `posture` for a peer's total.
 - `raven rtr impact`'s `by_peer` merged peers across instances: it was keyed
   by router, peer address and AS, so the same CE address in two VRFs, and
   every VRF's Loc-RIB on a router (all at the zero address), were one entry.

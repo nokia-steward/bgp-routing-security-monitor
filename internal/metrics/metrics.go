@@ -5,6 +5,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
 )
 
 var (
@@ -336,8 +338,9 @@ var (
 	// raven_route_table_size.
 	RouteRIBs = []string{"adj-rib-in-pre", "adj-rib-in-post", "loc-rib"}
 	// Postures and AFIs are the posture and afi label values of
-	// raven_routes_total and raven_adj_rib_out_routes_total.
-	Postures = []string{"secured", "origin-only", "path-suspect", "path-only", "unverified", "origin-invalid"}
+	// raven_routes_total and raven_adj_rib_out_routes_total: every posture,
+	// best to worst (types.Postures).
+	Postures = types.PostureStrings()
 	AFIs     = []string{"ipv4", "ipv6"}
 	// DefaultVRFLabels are the vrf label values that exist with no VRFs
 	// configured: global (distinguisher 0) and unnamed (every RD no

@@ -168,7 +168,7 @@ func (t *Table) ListRoutes(ctx context.Context, f Filter) ([]types.Route, error)
 		ptrs = t.GetByPostureIn(types.SecurityPosture(f.Posture), ribs)
 	case f.Posture != "":
 		for _, r := range t.AllIn(ribs) {
-			if r.SecurityPosture == types.SecurityPosture(f.Posture) {
+			if types.PostureOf(r) == types.SecurityPosture(f.Posture) {
 				ptrs = append(ptrs, r)
 			}
 		}
@@ -257,13 +257,13 @@ func (t *Table) Insert(route *types.Route) {
 
 	// Update posture index: the default view's routes only, the view the
 	// status posture counts report. It used to take every RIB, so a router
-	// sending pre- and post-policy was counted twice.
+	// sending pre- and post-policy was counted twice. A route not validated
+	// yet is indexed as pending (types.PostureOf).
 	if types.DefaultView.Has(key.RIBType) {
+		posture := types.PostureOf(route)
 		t.postureMu.Lock()
-		t.unindexPostureExcept(key, route.SecurityPosture)
-		if route.SecurityPosture != "" {
-			addKey(t.postureIdx, route.SecurityPosture, key)
-		}
+		t.unindexPostureExcept(key, posture)
+		addKey(t.postureIdx, posture, key)
 		t.postureMu.Unlock()
 	}
 }
@@ -580,11 +580,10 @@ func (t *Table) Replace(old, updated *types.Route) bool {
 	// shard → postureMu; no reader holds an index lock while taking a
 	// shard lock.
 	if updated.SecurityPosture != old.SecurityPosture && types.DefaultView.Has(key.RIBType) {
+		posture := types.PostureOf(updated)
 		t.postureMu.Lock()
-		t.unindexPostureExcept(key, updated.SecurityPosture)
-		if updated.SecurityPosture != "" {
-			addKey(t.postureIdx, updated.SecurityPosture, key)
-		}
+		t.unindexPostureExcept(key, posture)
+		addKey(t.postureIdx, posture, key)
 		t.postureMu.Unlock()
 	}
 	return true

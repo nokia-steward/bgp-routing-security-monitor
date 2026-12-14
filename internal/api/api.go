@@ -738,7 +738,7 @@ func routeToResponse(r *types.Route, routerName string) RouteResponse {
 		ASPAProcedure:       r.ASPA.Procedure.String(),
 		ASPAProcedureSource: r.ASPA.ProcedureSource.String(),
 		ASPAReason:          r.ASPA.Reason,
-		Posture:             string(r.SecurityPosture),
+		Posture:             string(types.PostureOf(r)), // pending if not validated yet
 	}
 	if !r.Timestamp.IsZero() {
 		rr.Timestamp = r.Timestamp.UTC().Format(time.RFC3339)

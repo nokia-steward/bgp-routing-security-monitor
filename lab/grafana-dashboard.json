@@ -329,7 +329,9 @@
           { "matcher": { "id": "byName", "options": "path-suspect" }, "properties": [{ "id": "color", "value": { "fixedColor": "orange", "mode": "fixed" } }] },
           { "matcher": { "id": "byName", "options": "secured" }, "properties": [{ "id": "color", "value": { "fixedColor": "green", "mode": "fixed" } }] },
           { "matcher": { "id": "byName", "options": "unverified" }, "properties": [{ "id": "color", "value": { "fixedColor": "#808080", "mode": "fixed" } }] },
-          { "matcher": { "id": "byName", "options": "origin-only" }, "properties": [{ "id": "color", "value": { "fixedColor": "#5794F2", "mode": "fixed" } }] }
+          { "matcher": { "id": "byName", "options": "origin-only" }, "properties": [{ "id": "color", "value": { "fixedColor": "#5794F2", "mode": "fixed" } }] },
+          { "matcher": { "id": "byName", "options": "not-evaluated" }, "properties": [{ "id": "color", "value": { "fixedColor": "#B877D9", "mode": "fixed" } }] },
+          { "matcher": { "id": "byName", "options": "pending" }, "properties": [{ "id": "color", "value": { "fixedColor": "#C4C4C4", "mode": "fixed" } }] }
         ]
       },
       "gridPos": { "h": 8, "w": 8, "x": 0, "y": 10 },
@@ -358,7 +360,9 @@
           { "matcher": { "id": "byName", "options": "origin-invalid" }, "properties": [{ "id": "color", "value": { "fixedColor": "red", "mode": "fixed" } }] },
           { "matcher": { "id": "byName", "options": "path-suspect" }, "properties": [{ "id": "color", "value": { "fixedColor": "orange", "mode": "fixed" } }] },
           { "matcher": { "id": "byName", "options": "secured" }, "properties": [{ "id": "color", "value": { "fixedColor": "green", "mode": "fixed" } }] },
-          { "matcher": { "id": "byName", "options": "unverified" }, "properties": [{ "id": "color", "value": { "fixedColor": "#808080", "mode": "fixed" } }] }
+          { "matcher": { "id": "byName", "options": "unverified" }, "properties": [{ "id": "color", "value": { "fixedColor": "#808080", "mode": "fixed" } }] },
+          { "matcher": { "id": "byName", "options": "not-evaluated" }, "properties": [{ "id": "color", "value": { "fixedColor": "#B877D9", "mode": "fixed" } }] },
+          { "matcher": { "id": "byName", "options": "pending" }, "properties": [{ "id": "color", "value": { "fixedColor": "#C4C4C4", "mode": "fixed" } }] }
         ]
       },
       "gridPos": { "h": 8, "w": 16, "x": 8, "y": 10 },
@@ -396,6 +400,18 @@
           "expr": "sum(raven_routes_total{rib=~\"adj-rib-in-pre|\",posture=\"origin-only\"})",
           "legendFormat": "origin-only",
           "refId": "E"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "sum(raven_routes_total{rib=~\"adj-rib-in-pre|\",posture=\"not-evaluated\"})",
+          "legendFormat": "not-evaluated",
+          "refId": "F"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "sum(raven_routes_total{rib=~\"adj-rib-in-pre|\",posture=\"pending\"})",
+          "legendFormat": "pending",
+          "refId": "G"
         }
       ]
     },

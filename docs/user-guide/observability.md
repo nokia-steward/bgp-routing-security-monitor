@@ -53,7 +53,16 @@ raven_routes_total{posture="path-suspect", afi="ipv4", rib="adj-rib-in-pre", vrf
 raven_routes_total{posture="path-only", afi="ipv4", rib="adj-rib-in-pre", vrf="global"}
 raven_routes_total{posture="unverified", afi="ipv4", rib="adj-rib-in-pre", vrf="global"}
 raven_routes_total{posture="origin-invalid", afi="ipv4", rib="adj-rib-in-pre", vrf="global"}
+raven_routes_total{posture="not-evaluated", afi="ipv4", rib="adj-rib-in-pre", vrf="global"}
+raven_routes_total{posture="pending", afi="ipv4", rib="adj-rib-in-pre", vrf="global"}
 ```
+
+The `posture` label takes every
+[security posture](security-postures.md): `secured`, `origin-only`,
+`path-only`, `unverified`, `not-evaluated` (ROV switched off), `pending`
+(a route not validated yet; it used to be counted as `unverified`),
+`path-suspect` and `origin-invalid`. `raven_adj_rib_out_routes_total` has
+the same values.
 
 Same metrics available with `afi="ipv6"`, with `rib="adj-rib-in-post"`
 and `rib="loc-rib"`, and with each `vrf`: every configured
@@ -201,7 +210,8 @@ raven_events_dropped_total{reason="queue_full"}               # events a rule ac
 
 `raven_route_posture_changes_total` counts posture transitions of routes
 already in the table, by what caused them: `bmp` (an announcement) or `rtr`
-(revalidation after an RTR update). A new route is not a transition. A
+(revalidation after an RTR update). A new route is not a transition, so
+`from` and `to` are never `pending`. A
 `raven watch` client that stops reading loses events once its buffer (1024
 events) is full; each one counts in `raven_watch_events_dropped_total`, and
 RAVEN logs once when a watcher starts dropping and once when it catches up.

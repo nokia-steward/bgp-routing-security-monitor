@@ -763,15 +763,23 @@ const (
 	PosturePathOnly      SecurityPosture = "path-only"
 	PostureUnverified    SecurityPosture = "unverified"
 	PostureOriginInvalid SecurityPosture = "origin-invalid"
+	// PostureNotEvaluated: ROV was not run (switched off) and ASPA found no
+	// leak, or neither was run. A config choice, counted apart from
+	// unverified, which means RPKI was checked and covers nothing.
+	PostureNotEvaluated SecurityPosture = "not-evaluated"
+	// PosturePending: the route has not been validated yet. It is never
+	// stored on a route (an unvalidated route has an empty posture); use
+	// PostureOf to read a route's posture with empty mapped to pending.
+	PosturePending SecurityPosture = "pending"
 )
 
 // ComputePosture derives the combined security posture from ROV and ASPA states.
 // This implements the matrix from Architecture doc §2.4.3.
 //
-// A part that was not evaluated counts as no answer: ASPA NotEvaluated as
-// Unknown, and, until the not-evaluated posture arrives (Phase 2 PR3), ROV
-// NotEvaluated as NotFound. So a route leak still shows as path-suspect
-// with ROV switched off.
+// A part that was not evaluated counts as no answer. ASPA NotEvaluated
+// reads as Unknown. ROV NotEvaluated gives not-evaluated, except with ASPA
+// Invalid, which stays path-suspect (ROV read as NotFound), so a route
+// leak still shows with ROV switched off.
 func ComputePosture(rov ROVState, aspa ASPAState) SecurityPosture {
 	return DerivePosture(rov, aspa).Posture
 }
@@ -787,10 +795,11 @@ type PostureDerivation struct {
 	// ROVSubstituted and ASPASubstituted report the substitutions: ROV
 	// NotEvaluated read as NotFound, ASPA NotEvaluated read as Unknown.
 	ROVSubstituted, ASPASubstituted bool
-	// Row is the matrix row, 1 to 7, as the explain design numbers them:
+	// Row is the matrix row, 1 to 8, as the explain design numbers them:
 	// 1 ROV Invalid; 2 Valid/Valid; 3 Valid/Unknown or Unverifiable;
 	// 4 Valid/Invalid; 5 NotFound/Valid; 6 NotFound/Invalid;
-	// 7 NotFound/Unknown or Unverifiable.
+	// 7 NotFound/Unknown or Unverifiable; 8 ROV NotEvaluated, ASPA
+	// anything but Invalid.
 	Row int
 }
 
@@ -798,11 +807,16 @@ type PostureDerivation struct {
 // substitutions, and the matrix row.
 func DerivePosture(rov ROVState, aspa ASPAState) PostureDerivation {
 	d := PostureDerivation{ROV: rov, ASPA: aspa}
-	if rov == ROVNotEvaluated {
-		d.ROV, d.ROVSubstituted = ROVNotFound, true // TODO(PR3): posture not-evaluated
-	}
 	if aspa == ASPANotEvaluated {
 		d.ASPA, d.ASPASubstituted = ASPAUnknown, true
+	}
+	if rov == ROVNotEvaluated {
+		if d.ASPA != ASPAInvalid {
+			d.Posture, d.Row = PostureNotEvaluated, 8
+			return d
+		}
+		// A leak shows whatever ROV says: read as NotFound, row 6.
+		d.ROV, d.ROVSubstituted = ROVNotFound, true
 	}
 	switch {
 	case d.ROV == ROVInvalid:

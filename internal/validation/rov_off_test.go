@@ -78,8 +78,8 @@ func TestROVOffRevalidationAssignsNoROVState(t *testing.T) {
 		t.Errorf("pass changed %d routes, want 0", rv.Changed)
 	}
 	got := table.Get(r.Key())
-	if got.ROV.State != types.ROVNotEvaluated || got.SecurityPosture != types.PostureUnverified {
-		t.Errorf("after revalidation ROV = %s posture %s, want NotEvaluated unverified", got.ROV.State, got.SecurityPosture)
+	if got.ROV.State != types.ROVNotEvaluated || got.SecurityPosture != types.PostureNotEvaluated {
+		t.Errorf("after revalidation ROV = %s posture %s, want NotEvaluated not-evaluated", got.ROV.State, got.SecurityPosture)
 	}
 	if _, changed := e.Revalidated(got); changed {
 		t.Error("Revalidated reports a change with ROV off")

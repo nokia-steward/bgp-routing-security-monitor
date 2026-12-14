@@ -63,8 +63,8 @@ still run.
 
 | Type | Required fields | Description |
 |---|---|---|
-| `posture` | `postures` | Route currently has one of the listed postures (steady-state) |
-| `posture_change` | `postures` | Route posture transitions *to* one of the listed postures |
+| `posture` | `postures` | Route currently has one of the listed postures (steady-state); any posture but `pending` |
+| `posture_change` | `postures` | Route posture transitions *to* one of the listed postures; any posture but `pending` |
 | `prefix` | `prefix` | Route prefix falls within (or equals) the configured supernet |
 | `asn` | `asns` | Route involves one of the listed ASNs |
 | `protected_asn` | `asns` | Origin-invalid route hijacks a prefix authorised for one of the listed ASNs |

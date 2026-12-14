@@ -109,9 +109,11 @@ Adj-RIB-In pre-policy plus Loc-RIB, the RIBs the header names, which are
 the routes `raven routes` lists without `--rib`. A router that sends both
 counts most of its routes twice, once per RIB; a router that sends only its
 Loc-RIB no longer shows 0. v0.4.0 counted Adj-RIB-In pre-policy only. The
-postures are listed in a fixed order: `secured`, `path-only`,
-`origin-only`, `unverified`, `path-suspect`, `origin-invalid`, each only
-when it has routes. **By RIB** lists every RIB that has routes, in the
+postures are listed best to worst, in the order of
+[Security Postures](security-postures.md): `secured`, `origin-only`,
+`path-only`, `unverified`, `not-evaluated`, `pending`, `path-suspect`,
+`origin-invalid`, each only when it has routes. A route not validated yet
+counts as `pending`. **By RIB** lists every RIB that has routes, in the
 order `adj-rib-in-pre`, `adj-rib-in-post`, `loc-rib`, `adj-rib-out-pre`,
 `adj-rib-out-post`.
 
@@ -329,7 +331,10 @@ A large table is best listed a page at a time: `--limit` lists at most that many
 
 **Posture values for `--posture`:**
 
-`secured` `origin-only` `path-suspect` `path-only` `unverified` `origin-invalid`
+`secured` `origin-only` `path-only` `unverified` `not-evaluated` `pending` `path-suspect` `origin-invalid`
+
+A route not validated yet has posture `pending` in `raven routes` and
+`/api/v1/routes`; `--posture pending` lists such routes.
 
 ### --match
 
@@ -1247,6 +1252,18 @@ raven check stealthy --prefix 203.0.113.0/24 --format json
 | `STEALTHY HIJACK DETECTED` | First hop AS differs from BMP RIB — traffic diverted |
 | `DIVERGENCE` | First hop not in BMP peer table — unconfirmed divergence |
 | `INCONCLUSIVE` | All probes timed out |
+
+**RIB state** (the `RIB state` line, `rib_state` in JSON) is what RPKI
+says about the route probed, from its posture:
+
+| RIB state | Postures |
+|---|---|
+| `CLEAN` | `secured`, `origin-only`, `path-only`, `unverified` |
+| `SUSPICIOUS` | `path-suspect`, `origin-invalid`, or a posture this CLI does not know |
+| `UNCHECKED` | `not-evaluated` (ROV switched off) and `pending` (not validated yet): neither clean nor suspicious |
+
+The RIB state is shown only: the verdict and the exit code do not depend
+on it.
 
 The expected AS is the neighbor the router learned the route from: the
 BMP peer's AS, or for a Loc-RIB route, which has no peer, the first AS of
