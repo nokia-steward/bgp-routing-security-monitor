@@ -14,8 +14,9 @@ latest release only.
 
 Please **do not** report security vulnerabilities through public GitHub issues.
 
-Report vulnerabilities by emailing the maintainers directly:
-- Ritesh Mukherjee ([@ritmukhe](https://github.com/ritmukhe))
+Report vulnerabilities privately through GitHub:
+[Report a vulnerability](https://github.com/nokia-steward/bgp-routing-security-monitor/security/advisories/new)
+(Security tab → Report a vulnerability). Only the maintainers can see the report.
 
 Please include:
 - A description of the vulnerability
