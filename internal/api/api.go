@@ -67,6 +67,11 @@ type RouteResponse struct {
 	// invalid_length, invalid_origin, invalid_as0 or invalid_as_set.
 	// Omitted for a route restored from a snapshot and not yet revalidated.
 	ROVReasonCode string `json:"rov_reason_code,omitempty"`
+	// ValidatedOrigin is the AS ROV validated the route as, when that is
+	// not origin_asn: a private origin replaced per the peer groups'
+	// private-origin-as and private-origin-mode (rov_reason says why).
+	// Omitted otherwise.
+	ValidatedOrigin uint32 `json:"validated_origin,omitempty"`
 	// ROVVRPs are the VRPs covering the route, split as Routinator's
 	// validity API splits them, and ROVDecidingVRP the one ROVReason names.
 	// Both are looked up in the VRP store when the route is listed, not
@@ -742,6 +747,7 @@ func routeToResponse(r *types.Route, routerName string) RouteResponse {
 		ROV:               r.ROV.State.String(),
 		ROVReason:         r.ROV.Reason,
 		ROVReasonCode:     r.ROV.Code.String(),
+		ValidatedOrigin:   r.ROV.ValidatedOrigin,
 		ASPA:              r.ASPA.State.String(),
 
 		ASPAProcedure:       r.ASPA.Procedure.String(),

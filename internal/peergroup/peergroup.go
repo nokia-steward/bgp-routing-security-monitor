@@ -57,13 +57,35 @@ type Profile struct {
 	// NeighborRole picks the ASPA procedure where no aspa-peers entry
 	// names the peer (see aspa.Selector).
 	NeighborRole Role
+	// PrivateOriginAS and PrivateOriginMode decide the AS a route with a
+	// private origin is validated as (see validation's private-origin
+	// substitution). They resolve independently: a broad group may set
+	// the mode, a narrower one the AS.
+	PrivateOriginAS   ASN
+	PrivateOriginMode Mode
+}
+
+// ASN is private-origin-as as the peer groups resolve it: 0 when no
+// matching group sets it.
+type ASN struct {
+	AS    uint32
+	Group string // the group that supplied it
+}
+
+// Mode is private-origin-mode as the peer groups resolve it: "" when no
+// matching group sets it (nearest-public then applies).
+type Mode struct {
+	Mode  string
+	Group string // the group that supplied it
 }
 
 type group struct {
-	name         string
-	match        scope.Scope
-	rov, aspa    *bool
-	neighborRole string
+	name              string
+	match             scope.Scope
+	rov, aspa         *bool
+	neighborRole      string
+	privateOriginAS   uint32
+	privateOriginMode string
 }
 
 // key is one cached resolution: a peer instance and its peer ASN, or, for
@@ -113,7 +135,8 @@ func New(cfgs []config.PeerGroupConfig, vrfName func(netip.Addr, uint64) string,
 		if sc.NeedsRouterName() {
 			m.needsSysNames = true
 		}
-		m.groups = append(m.groups, group{name: c.Name, match: sc, rov: c.ROV, aspa: c.ASPA, neighborRole: c.NeighborRole})
+		m.groups = append(m.groups, group{name: c.Name, match: sc, rov: c.ROV, aspa: c.ASPA, neighborRole: c.NeighborRole,
+			privateOriginAS: c.PrivateOriginAS, privateOriginMode: c.PrivateOriginMode})
 	}
 	return m, nil
 }
@@ -199,6 +222,12 @@ func (m *Matcher) resolve(k key) Profile {
 		}
 		if p.NeighborRole.Role == "" && g.neighborRole != "" {
 			p.NeighborRole = Role{Role: g.neighborRole, Group: g.name}
+		}
+		if p.PrivateOriginAS.AS == 0 && g.privateOriginAS != 0 {
+			p.PrivateOriginAS = ASN{AS: g.privateOriginAS, Group: g.name}
+		}
+		if p.PrivateOriginMode.Mode == "" && g.privateOriginMode != "" {
+			p.PrivateOriginMode = Mode{Mode: g.privateOriginMode, Group: g.name}
 		}
 	}
 	return p
