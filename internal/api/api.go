@@ -155,7 +155,11 @@ type PeerResponse struct {
 	Addr      string `json:"addr"`
 	ASN       uint32 `json:"asn"`
 	RouterID  string `json:"router_id"`
-	State     string `json:"state"`
+	// LocalRole and RemoteRole are omitted for a side that announced no
+	// BGP Role (RFC 9234), and on iBGP sessions and Loc-RIB instances.
+	LocalRole  string `json:"local_role,omitempty"`
+	RemoteRole string `json:"remote_role,omitempty"`
+	State      string `json:"state"`
 	// RouteCount is the peer's routes in the default view: Adj-RIB-In
 	// pre-policy for a BGP peer, comparable to what the router reports as
 	// received, Loc-RIB for a Loc-RIB instance. RoutesByRIB breaks every
@@ -481,6 +485,8 @@ func (s *Server) peerResponses(sc scope.Scope) []PeerResponse {
 			Addr:              p.Addr.String(),
 			ASN:               p.ASN,
 			RouterID:          p.RouterID.String(),
+			LocalRole:         p.LocalRole.String(),
+			RemoteRole:        p.RemoteRole.String(),
 			State:             p.State,
 			RouteCount:        defaultViewCount(c),
 			RoutesByRIB:       ribCounts(c),

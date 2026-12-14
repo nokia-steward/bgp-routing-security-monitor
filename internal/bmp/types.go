@@ -3,6 +3,8 @@ package bmp
 import (
 	"net/netip"
 	"time"
+
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
 )
 
 // BMP Message Types (RFC 7854 §4.1)
@@ -133,6 +135,9 @@ type BMPPeerUp struct {
 	// AddPath is where ADD-PATH path identifiers are in use on this
 	// session, from the Sent and Received OPEN messages.
 	AddPath AddPathState
+	// LocalRole and RemoteRole are the BGP Roles (RFC 9234) in the Sent
+	// and Received OPEN messages.
+	LocalRole, RemoteRole types.BGPRole
 	// TableName is the VRF/Table Name information TLV (RFC 9069 §5.1,
 	// type 3) of a Loc-RIB instance's Peer Up, e.g. "global" or a VRF
 	// name; the default Loc-RIB instance is "global" (RFC 9069 §5.2.1)
@@ -196,6 +201,9 @@ type Peer struct {
 	ASN           uint32
 	LocalASN      uint32 // monitoring router's own AS on this session (from Peer Up's Sent OPEN, or a Loc-RIB header's Peer AS); 0 if unknown
 	RouterID      netip.Addr
+	// LocalRole and RemoteRole are RoleNone on iBGP sessions and Loc-RIB
+	// instances, where RFC 9234 defines no role.
+	LocalRole, RemoteRole types.BGPRole
 	// TableName is a Loc-RIB instance's VRF/Table Name, from its Peer Up;
 	// the default instance is "global" (RFC 9069 §5.2.1), with or
 	// without one. Empty for a VRF instance with no name.

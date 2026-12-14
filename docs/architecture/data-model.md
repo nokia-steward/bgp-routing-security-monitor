@@ -24,10 +24,7 @@ Withdrawn Routes Length is checked against the message length.
 
 The decoder handles:
 
-- **Peer Up**: both the sent and received OPEN messages, including RFC 9072
-  extended optional parameters. RAVEN reads the ADD-PATH capability from
-  both OPENs to learn, per address family and direction, whether the peer's
-  UPDATEs carry path identifiers.
+- **Peer Up**: both the sent and received OPEN messages, including RFC 9072 extended optional parameters. RAVEN reads the ADD-PATH capability from both OPENs to learn, per address family and direction, whether the peer's UPDATEs carry path identifiers, and the BGP Role capability of each side (see [BGP Roles](#bgp-roles)).
 - **Route Monitoring**: withdrawn routes, path attributes and NLRI in the
   UPDATE body (IPv4 unicast), and `MP_REACH_NLRI` / `MP_UNREACH_NLRI` for
   IPv4 and IPv6 unicast, including IPv6 next hops for IPv4 routes
@@ -62,6 +59,20 @@ received it.
 Routes and withdrawals from all BMP sessions go to the route table over one
 channel, in the order each router sent them, so a peer-down is never
 applied before routes from that peer that were still queued.
+
+### BGP Roles
+
+RAVEN reads the BGP Role capability (RFC 9234) in both OPENs of each Peer Up: the local role is the one the monitored router announced, in the Sent OPEN, and the remote role the one the peer announced, in the Received OPEN. Both are `provider`, `rs`, `rs-client`, `customer` or `peer`, in the words of an `aspa-peers` `neighbor-role` (FRR calls the route server role `rs-server`). [`raven peers`](../user-guide/cli-reference.md#raven-peers), `/api/v1/peers` and the `BMP peer up` log line show them.
+
+- A capability with a length other than 1, a value above 4, or two different values in one OPEN gives the role `invalid`, and RAVEN logs a WARN. RFC 9234 gives no rule for the first two; a router rejects the third with a Role Mismatch (§4.2). The same value repeated counts once.
+- An iBGP session (peer AS equal to the local AS) has no role, even if its OPENs carry one: RFC 9234 defines roles for eBGP sessions only, and FRR refuses to configure one there. A Loc-RIB instance has none either, because its OPENs are fabricated (RFC 9069 §5.2).
+- RAVEN does not use the roles yet: the ASPA procedure still comes from `validation.aspa-peers` and `validation.aspa-default-procedure`.
+
+What BMP cannot show:
+
+- A session that fails on a Role Mismatch, or in strict mode when the peer sends no role, never reaches Established. The router sends no Peer Up and no Peer Down for it, so RAVEN cannot report it: the router's logs must.
+- RAVEN knows the roles only from the Peer Up, and keeps them per peer, as it does for ADD-PATH. On FRR, a new `local-role` applies only after a hard reset of the session, which sends a new Peer Up.
+- The RFC 9234 egress rules (no route with the Only to Customer attribute sent to a provider or a peer) can only be checked on the routes the router sends, which needs Adj-RIB-Out monitoring (RFC 8671).
 
 ## The route
 

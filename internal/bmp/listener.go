@@ -565,6 +565,10 @@ func (l *Listener) processMessage(
 		if pu.PerPeer.IsLocRIB() {
 			localASN = pu.PerPeer.PeerASN // its OPENs are fabricated (RFC 9069 §5.1)
 		}
+		localRole, remoteRole := pu.LocalRole, pu.RemoteRole
+		if pu.PerPeer.IsLocRIB() || localASN == pu.PerPeer.PeerASN {
+			localRole, remoteRole = types.RoleNone, types.RoleNone // RFC 9234 defines roles for eBGP only
+		}
 		l.peerMu.Lock()
 		l.peers[key] = &Peer{
 			Router:        routerAddr,
@@ -574,6 +578,8 @@ func (l *Listener) processMessage(
 			ASN:           pu.PerPeer.PeerASN,
 			LocalASN:      localASN,
 			RouterID:      pu.PerPeer.PeerBGPID,
+			LocalRole:     localRole,
+			RemoteRole:    remoteRole,
 			TableName:     pu.TableName,
 			SysName:       sysName,
 			State:         "up",
@@ -598,7 +604,14 @@ func (l *Listener) processMessage(
 			"peer_distinguisher", key.Distinguisher,
 			"table_name", pu.TableName,
 			"add_path_in", pu.AddPath.In, "add_path_out", pu.AddPath.Out,
+			"local_role", roleLogValue(localRole), "remote_role", roleLogValue(remoteRole),
 		)
+		if localRole == types.RoleInvalid || remoteRole == types.RoleInvalid {
+			log.Warn("BMP peer up with an invalid BGP Role capability: a wrong length, an unassigned value or two different values",
+				"peer", pu.PerPeer.PeerAddr,
+				"local_role", roleLogValue(localRole), "remote_role", roleLogValue(remoteRole),
+			)
+		}
 
 	case MsgTypePeerDown:
 		pd, err := ParsePeerDown(body)
@@ -935,6 +948,15 @@ func inferConfedID(peers map[PeerKey]*Peer, inst instanceKey, memberAS uint32) u
 
 // BGP message type UPDATE.
 const bgpMsgTypeUpdate = 2
+
+// roleLogValue is a BGP Role for a log line, where an empty value would read
+// as a missing field.
+func roleLogValue(r types.BGPRole) string {
+	if r == types.RoleNone {
+		return "none"
+	}
+	return r.String()
+}
 
 // decodeRouteMonitoring decodes the BGP message a Route Monitoring carries.
 // Anything other than an UPDATE (a KEEPALIVE, NOTIFICATION, ...) yields

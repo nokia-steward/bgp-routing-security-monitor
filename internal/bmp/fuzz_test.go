@@ -306,7 +306,8 @@ type peerUpResult struct {
 
 // FuzzPeerUpOpen fuzzes Peer Up parsing, including the embedded Sent and
 // Received OPENs (classic and RFC 9072 extended optional parameters, the
-// 4-octet AS and ADD-PATH capabilities), and OPEN parsing on its own.
+// 4-octet AS, ADD-PATH and BGP Role capabilities), and OPEN parsing on its
+// own.
 func FuzzPeerUpOpen(f *testing.F) {
 	peer := netip.MustParseAddr("80.81.194.180")
 	for _, msg := range [][]byte{
@@ -315,6 +316,7 @@ func FuzzPeerUpOpen(f *testing.F) {
 		peerUpWithOpens(peer, 0x0000fde8_00000064, openMsg(64500, addPathCap(withSR(v4uni, 3), withSR(v6uni, 1))),
 			openMsg(64501, addPathCap(withSR(v4uni, 3)), []byte{bgpCap4ByteASN, 4, 0xfa, 0x56, 0xea, 0x01})),
 		peerUpWithOpens(peer, 0, extendedOpen(64500, addPathCap(withSR(v4uni, 1))), extendedOpen(64501)),
+		peerUpWithOpens(peer, 0, openMsg(64500, roleCap(0)), openMsg(64501, roleCap(3), roleCap(3))),
 	} {
 		f.Add(msg[CommonHeaderLen:])
 	}

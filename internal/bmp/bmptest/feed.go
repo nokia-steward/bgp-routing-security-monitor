@@ -41,6 +41,9 @@ type Peer struct {
 	// per-peer header's Peer Distinguisher.
 	Type          uint8
 	Distinguisher uint64
+	// LocalRole and RemoteRole are raw BGP Role capability values (RFC 9234
+	// §4.1) so that a test can send a wrong length; nil sends none.
+	LocalRole, RemoteRole []byte
 }
 
 // Route is one announcement. Prefix may be IPv4 (sent in the UPDATE's NLRI,
@@ -141,7 +144,11 @@ func perPeerHeader(p Peer) []byte {
 	return h
 }
 
-func (f *Feed) open(asn uint32, id netip.Addr) []byte {
+// bgpCapRole is the BGP Role capability code (RFC 9234 §4.1), which GoBGP
+// does not define.
+const bgpCapRole = 9
+
+func (f *Feed) open(asn uint32, id netip.Addr, role []byte) []byte {
 	f.t.Helper()
 	as2 := uint16(asn)
 	if asn > 0xffff {
@@ -151,6 +158,9 @@ func (f *Feed) open(asn uint32, id netip.Addr) []byte {
 		bgp.NewCapMultiProtocol(bgp.RF_IPv4_UC),
 		bgp.NewCapMultiProtocol(bgp.RF_IPv6_UC),
 		bgp.NewCapFourOctetASNumber(asn),
+	}
+	if role != nil {
+		caps = append(caps, bgp.NewCapUnknown(bgpCapRole, role))
 	}
 	msg, err := bgp.NewBGPOpenMessage(as2, 90, id, []bgp.OptionParameterInterface{bgp.NewOptionParameterCapability(caps)})
 	if err != nil {
@@ -164,7 +174,7 @@ func (f *Feed) open(asn uint32, id netip.Addr) []byte {
 }
 
 // PeerUp sends a Peer Up for p, with the OPENs the router sent and received
-// (both four-octet AS capable, IPv4 and IPv6 unicast).
+// (both four-octet AS capable, IPv4 and IPv6 unicast, with p's BGP Roles).
 func (f *Feed) PeerUp(p Peer) {
 	f.t.Helper()
 	body := perPeerHeader(p)
@@ -176,8 +186,8 @@ func (f *Feed) PeerUp(p Peer) {
 	body = append(body, local...)
 	body = binary.BigEndian.AppendUint16(body, 179)   // local port
 	body = binary.BigEndian.AppendUint16(body, 50179) // remote port
-	body = append(body, f.open(f.LocalASN, f.LocalID)...)
-	body = append(body, f.open(p.ASN, p.BGPID)...)
+	body = append(body, f.open(f.LocalASN, f.LocalID, p.LocalRole)...)
+	body = append(body, f.open(p.ASN, p.BGPID, p.RemoteRole)...)
 	f.send(msgPeerUp, body)
 }
 

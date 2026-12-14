@@ -205,6 +205,19 @@ The API's `/api/v1/peers` output for a Loc-RIB instance:
 sends none for its Loc-RIB); the default instance is `global` either way.
 `peer_distinguisher` is omitted for the default instance.
 
+### The LOCAL ROLE and REMOTE ROLE columns
+
+When a peer's session carries a BGP Role (RFC 9234), `raven peers` adds the `LOCAL ROLE` and `REMOTE ROLE` columns after `ROUTER ID`. `LOCAL ROLE` is the role the monitored router announced to the peer, `REMOTE ROLE` the role the peer announced, both from the session's Peer Up; `-` is a side that announced none:
+
+```text
+ROUTER  VRF     PEER          TYPE     ASN    ROUTER ID   LOCAL ROLE  REMOTE ROLE  STATE  ROUTES  UP SINCE
+border  global  loc-rib       loc-rib  64500  10.255.0.1  -           -            up     11      2026-12-13T16:39:18Z
+border  global  10.0.3.2      global   64503  10.255.0.5  provider    -            up     1       2026-12-13T16:39:30Z
+border  global  172.31.94.41  global   64504  10.255.0.4  customer    provider     up     0       2026-12-13T16:39:29Z
+```
+
+A role is `provider`, `rs`, `rs-client`, `customer`, `peer`, or `invalid` for a capability RAVEN cannot use. iBGP sessions and Loc-RIB instances have no role. The API's `/api/v1/peers` output carries them as `local_role` and `remote_role`, omitted for a side with no role. See [BGP Roles](../architecture/data-model.md#bgp-roles).
+
 ### The MALFORMED column
 
 When a peer has sent a malformed UPDATE that RFC 7606 answers with a

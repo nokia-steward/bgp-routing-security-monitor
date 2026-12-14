@@ -209,6 +209,8 @@ type peerRow struct {
 	Addr              string            `json:"addr"`
 	ASN               uint32            `json:"asn"`
 	RouterID          string            `json:"router_id"`
+	LocalRole         string            `json:"local_role"`
+	RemoteRole        string            `json:"remote_role"`
 	State             string            `json:"state"`
 	RouteCount        uint64            `json:"route_count"` // default view: Adj-RIB-In pre-policy, or Loc-RIB
 	RoutesByRIB       map[string]uint64 `json:"routes_by_rib"`
@@ -243,6 +245,38 @@ func (p peerRow) malformedCell(show bool) string {
 		return "\t" + p.MalformedReason
 	}
 	return "\t-"
+}
+
+// anyRole reports whether any peer announced a BGP Role: only then does
+// peers show the LOCAL ROLE and REMOTE ROLE columns, with "-" for no role.
+func anyRole(rows []peerRow) bool {
+	for _, p := range rows {
+		if p.LocalRole != "" || p.RemoteRole != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func roleHeader(show bool) string {
+	if show {
+		return "\tLOCAL ROLE\tREMOTE ROLE"
+	}
+	return ""
+}
+
+func (p peerRow) roleCells(show bool) string {
+	if show {
+		return "\t" + roleCell(p.LocalRole) + "\t" + roleCell(p.RemoteRole)
+	}
+	return ""
+}
+
+func roleCell(role string) string {
+	if role == "" {
+		return "-"
+	}
+	return role
 }
 
 // anyOutbound reports whether any peer has Adj-RIB-Out routes: only then do
@@ -322,10 +356,11 @@ var peersCmd = &cobra.Command{
 		tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		out := anyOutbound(peers)
 		bad := anyMalformed(peers)
-		fmt.Fprintf(tw, "ROUTER\tVRF\tPEER\tTYPE\tASN\tROUTER ID\tSTATE\tROUTES%s\tUP SINCE%s\n", outHeader(out), malformedHeader(bad))
+		roles := anyRole(peers)
+		fmt.Fprintf(tw, "ROUTER\tVRF\tPEER\tTYPE\tASN\tROUTER ID%s\tSTATE\tROUTES%s\tUP SINCE%s\n", roleHeader(roles), outHeader(out), malformedHeader(bad))
 		for _, p := range peers {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\t%s\t%d%s\t%s%s\n",
-				p.router(), p.vrf(), p.peer(), p.PeerType, p.ASN, p.RouterID, p.State, p.RouteCount, p.outCell(out), p.UpSince,
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s%s\t%s\t%d%s\t%s%s\n",
+				p.router(), p.vrf(), p.peer(), p.PeerType, p.ASN, p.RouterID, p.roleCells(roles), p.State, p.RouteCount, p.outCell(out), p.UpSince,
 				p.malformedCell(bad))
 		}
 		tw.Flush()
