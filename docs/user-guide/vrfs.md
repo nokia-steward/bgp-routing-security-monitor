@@ -145,6 +145,9 @@ the configured name, `global`, or `""` when no entry names the RD, which
 ```
 
 Webhook payloads also carry `peer_type`. Event `log` actions log `vrf`.
+Event rules can be kept to VRFs with a `vrf` condition, which also
+matches the `peer_down` event of a session in the VRF; see
+[Default-route rules](active-response.md#default-route-rules).
 
 **Tables**: a `VRF` column with the name, or the raw RD when no entry
 names the instance (`raven routes`, `raven peers`, `raven status`,

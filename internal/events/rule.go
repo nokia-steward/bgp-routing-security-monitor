@@ -51,8 +51,9 @@ func (r *Rule) Evaluate(ctx context.Context, event Event) {
 // log): it stands for routes whose per-route actions were suppressed, and
 // must never produce a FlowSpec rule, per route or aggregate. So do
 // rtr_stale and rtr_data_regressed: they are about a cache's data, and
-// stale data is no reason to filter traffic. Enrichers do not run for any
-// of them; they have no route to annotate.
+// stale data is no reason to filter traffic; and peer_down, which is about
+// a peer instance, not a route. Enrichers do not run for any of them; they
+// have no route to annotate.
 func (r *Rule) fire(ctx context.Context, event Event) {
 	bulk := notificationOnly(event.Type)
 	if !r.checkCooldown(event) {
@@ -112,6 +113,10 @@ func cooldownKey(event Event) string {
 	}
 	if event.Type == EventTypeRTRStale || event.Type == EventTypeRTRDataRegressed {
 		return string(event.Type) + "|" + event.CacheName
+	}
+	if pd := event.PeerDown; event.Type == EventTypePeerDown && pd != nil {
+		// Per peer instance: one going down does not hold back another's.
+		return fmt.Sprintf("%s|%s|%s|%s|%d", event.Type, pd.Router, types.FormatRD(pd.Distinguisher), pd.Peer, pd.PeerType)
 	}
 	if event.Route == nil {
 		return string(event.Type)

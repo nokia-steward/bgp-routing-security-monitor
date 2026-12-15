@@ -5,11 +5,13 @@ import (
 	"log/slog"
 	"net/netip"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/config"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/external"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/flowspec"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/scope"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
 )
 
@@ -135,14 +137,32 @@ func buildTrigger(tc config.TriggerConfig) (Trigger, error) {
 		return &PostureChangeTrigger{Postures: postures}, nil
 
 	case "prefix":
-		if tc.Prefix == "" {
-			return nil, fmt.Errorf("prefix trigger requires a non-empty prefix")
+		return buildPrefixTrigger(tc)
+
+	case "event":
+		if len(tc.Events) == 0 {
+			return nil, fmt.Errorf("event trigger requires at least one event: announce, update, withdraw or peer_down")
 		}
-		p, err := netip.ParsePrefix(tc.Prefix)
-		if err != nil {
-			return nil, fmt.Errorf("invalid prefix %q: %w", tc.Prefix, err)
+		t := &EventTrigger{}
+		for _, name := range tc.Events {
+			typ, ok := eventNames[name]
+			if !ok {
+				return nil, fmt.Errorf("event trigger: unknown event %q (want announce, update, withdraw or peer_down)", name)
+			}
+			if !slices.Contains(t.Types, typ) {
+				t.Types = append(t.Types, typ)
+			}
 		}
-		return &PrefixTrigger{Supernet: p.Masked()}, nil
+		return t, nil
+
+	case "vrf":
+		return buildScopeTrigger(tc.Type, "vrfs", scope.Config{VRFs: tc.VRFs}, len(tc.VRFs))
+	case "peer_group":
+		return buildScopeTrigger(tc.Type, "peer_groups", scope.Config{PeerGroups: tc.PeerGroups}, len(tc.PeerGroups))
+	case "router":
+		return buildScopeTrigger(tc.Type, "routers", scope.Config{Routers: tc.Routers}, len(tc.Routers))
+	case "peer":
+		return buildScopeTrigger(tc.Type, "peers", scope.Config{Peers: tc.Peers}, len(tc.Peers))
 
 	case "asn":
 		if len(tc.ASNs) == 0 {
@@ -203,8 +223,14 @@ func buildTrigger(tc config.TriggerConfig) (Trigger, error) {
 		if len(tc.Triggers) == 0 {
 			return nil, fmt.Errorf("compound trigger requires at least one sub-trigger")
 		}
-		if tc.Operator != "and" && tc.Operator != "or" {
-			return nil, fmt.Errorf("compound operator must be \"and\" or \"or\", got %q", tc.Operator)
+		switch tc.Operator {
+		case "and", "or":
+		case "not":
+			if len(tc.Triggers) != 1 {
+				return nil, fmt.Errorf("compound operator \"not\" takes exactly one sub-trigger, got %d", len(tc.Triggers))
+			}
+		default:
+			return nil, fmt.Errorf("compound operator must be \"and\", \"or\" or \"not\", got %q", tc.Operator)
 		}
 		subs := make([]Trigger, 0, len(tc.Triggers))
 		for i, sub := range tc.Triggers {
@@ -378,6 +404,50 @@ func parsePostures(ss []string) ([]types.SecurityPosture, error) {
 		postures = append(postures, p)
 	}
 	return postures, nil
+}
+
+// buildPrefixTrigger builds a prefix trigger from prefix and prefixes, at
+// least one of which must be given, and match: longer (the default) or
+// exact.
+func buildPrefixTrigger(tc config.TriggerConfig) (Trigger, error) {
+	all := tc.Prefixes
+	if tc.Prefix != "" {
+		all = append([]string{tc.Prefix}, all...)
+	}
+	if len(all) == 0 {
+		return nil, fmt.Errorf("prefix trigger requires a non-empty prefix or prefixes")
+	}
+	t := &PrefixTrigger{}
+	switch tc.Match {
+	case "", "longer":
+	case "exact":
+		t.Exact = true
+	default:
+		return nil, fmt.Errorf("prefix trigger match must be \"longer\" or \"exact\", got %q", tc.Match)
+	}
+	for _, s := range all {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return nil, fmt.Errorf("invalid prefix %q: %w", s, err)
+		}
+		t.Prefixes = append(t.Prefixes, p.Masked())
+	}
+	return t, nil
+}
+
+// buildScopeTrigger builds a vrf, peer_group, router or peer trigger: c,
+// a scope.Config with the one dimension key (n values) set, parsed as every
+// scope is. Unknown VRF and peer-group names are refused by config
+// validation, which knows the configured ones.
+func buildScopeTrigger(kind, key string, c scope.Config, n int) (Trigger, error) {
+	if n == 0 {
+		return nil, fmt.Errorf("%s trigger requires at least one value in %s", kind, key)
+	}
+	sc, err := scope.Parse(c)
+	if err != nil {
+		return nil, fmt.Errorf("%s trigger: %w", kind, err)
+	}
+	return &ScopeTrigger{Kind: kind, Scope: sc}, nil
 }
 
 // buildImpactTrigger builds an rtr_update_impact trigger: DefaultImpactTrigger
