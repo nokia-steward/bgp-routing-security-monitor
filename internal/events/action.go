@@ -64,6 +64,12 @@ func (a *LogAction) Execute(ctx context.Context, event Event) error {
 		rib = r.RIBType.String()
 		vrf = event.VRF
 	}
+	pd := event.PeerDown
+	if pd != nil {
+		peer = pd.Peer.String()
+		distinguisher = types.FormatRD(pd.Distinguisher)
+		vrf = event.VRF
+	}
 	// A rule fires once per route, RIB and instance, so the peer, its
 	// distinguisher and the RIB say which of them fired.
 	args := []any{
@@ -79,6 +85,16 @@ func (a *LogAction) Execute(ctx context.Context, event Event) error {
 		"cache_name", event.CacheName,
 		"router_id", event.RouterID,
 		"source", event.Source,
+	}
+	if event.RouterName != "" {
+		args = append(args, "router_name", event.RouterName)
+	}
+	if len(event.PeerGroups) > 0 {
+		args = append(args, "peer_groups", event.PeerGroups)
+	}
+	if pd != nil {
+		args = append(args, "peer_asn", pd.PeerASN, "peer_type", types.PeerTypeName(pd.PeerType),
+			"cause", pd.Cause, "routes_removed", pd.Routes)
 	}
 	if len(event.UpdateIDs) > 0 {
 		args = append(args, "update_ids", event.UpdateIDs)
@@ -132,6 +148,9 @@ type webhookPayload struct {
 	RouterID  string `json:"router_id"`
 	Prefix    string `json:"prefix"`
 	PeerAddr  string `json:"peer_addr"`
+	// RouterName is the router's BMP sysName, omitted until its
+	// Initiation has been seen.
+	RouterName string `json:"router_name,omitempty"`
 	// PeerDistinguisher is the peer's VRF RD, "" for a global-instance
 	// peer; RIB is the route's RIB (adj-rib-in-pre, loc-rib, ...). A
 	// rule fires once per route, RIB and instance.
@@ -139,8 +158,12 @@ type webhookPayload struct {
 	// VRF is the route's VRF: a configured vrfs name, global for
 	// distinguisher 0, or "" when no configured VRF names the RD, which
 	// PeerDistinguisher then still gives. PeerType is the BMP peer type:
-	// global, rd, local or loc-rib. Both are "" on events without a route.
-	VRF           string   `json:"vrf"`
+	// global, rd, local or loc-rib. Both are "" on events without a route
+	// or peer instance.
+	VRF string `json:"vrf"`
+	// PeerGroups are the peer-groups entries the peer matched, in config
+	// order; omitted when it matched none.
+	PeerGroups    []string `json:"peer_groups,omitempty"`
 	PeerType      string   `json:"peer_type"`
 	RIB           string   `json:"rib"`
 	PeerASN       uint32   `json:"peer_asn"`
@@ -167,6 +190,21 @@ type webhookPayload struct {
 	UpdateIDs []string `json:"update_ids,omitempty"`
 	// Impact is set on rtr_update_impact events only.
 	Impact *impactPayload `json:"impact,omitempty"`
+	// PeerDown is set on peer_down events only. The instance is in
+	// router_id, peer_addr, peer_distinguisher, vrf, peer_type, peer_asn
+	// and peer_groups, as on a route event; prefix and rib are "".
+	PeerDown *peerDownPayload `json:"peer_down,omitempty"`
+}
+
+// peerDownPayload is a peer_down event's withdraw-all in a webhook payload.
+type peerDownPayload struct {
+	// Cause is peer_down (a BMP Peer Down), session_end (the BMP session
+	// that owned the routes ended) or session_superseded (it ended after a
+	// newer session from the same router replaced it).
+	Cause string `json:"cause"`
+	// RoutesRemoved is how many of the instance's routes were removed,
+	// Adj-RIB-Out routes not counted.
+	RoutesRemoved int `json:"routes_removed"`
 }
 
 // dataPayload is an rtr_stale or rtr_data_regressed event's data state in a
@@ -345,6 +383,8 @@ func (a *WebhookAction) buildPayload(event Event) webhookPayload {
 		Type:       string(event.Type),
 		RuleName:   a.ruleName,
 		RouterID:   event.RouterID,
+		RouterName: event.RouterName,
+		PeerGroups: event.PeerGroups,
 		OldPosture: string(event.OldPosture),
 		NewPosture: string(event.NewPosture),
 		CacheName:  event.CacheName,
@@ -366,6 +406,14 @@ func (a *WebhookAction) buildPayload(event Event) webhookPayload {
 			ThresholdSource: d.ThresholdSource, SyncsWithoutChange: d.SyncsWithoutChange, CacheState: d.CacheState,
 			SerialBefore: d.SerialBefore, SerialAfter: d.SerialAfter,
 			FirstCurrent: formatTime(d.FirstCurrent), LastCurrent: formatTime(d.LastCurrent), AgoNS: int64(d.Ago)}
+	}
+	if pd := event.PeerDown; pd != nil {
+		p.PeerAddr = pd.Peer.String()
+		p.PeerDistinguisher = types.FormatRD(pd.Distinguisher)
+		p.VRF = event.VRF
+		p.PeerType = types.PeerTypeName(pd.PeerType)
+		p.PeerASN = pd.PeerASN
+		p.PeerDown = &peerDownPayload{Cause: pd.Cause, RoutesRemoved: pd.Routes}
 	}
 	if event.Route != nil {
 		p.Prefix = event.Route.Prefix.String()

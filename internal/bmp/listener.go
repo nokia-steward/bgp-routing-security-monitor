@@ -425,10 +425,15 @@ func (l *Listener) handleSession(ctx context.Context, sess, old *bmpSession) {
 		// session's and stay. Sent even if this session was superseded.
 		// emit fails only when shutting down. Under sess.mu, so a
 		// takeover's retirement notice cannot follow it.
+		// The sysName goes with it: the router's entry is dropped below,
+		// before the Route Table applies the withdrawal.
+		l.routerMu.RLock()
+		name := l.routers[sess.router].name
+		l.routerMu.RUnlock()
 		sess.mu.Lock()
 		sess.ended = true
 		l.emit(ctx, types.IngestEvent{
-			Withdrawal: &types.Withdrawal{SessionEnd: true},
+			Withdrawal: &types.Withdrawal{SessionEnd: true, Router: sess.router, RouterName: name},
 			Session:    sess.id,
 		})
 		sess.mu.Unlock()
@@ -642,10 +647,13 @@ func (l *Listener) processMessage(
 		// its Loc-RIB only, a BGP peer's its Adj-RIBs only.
 		l.emitFrom(ctx, sess, types.IngestEvent{Withdrawal: &types.Withdrawal{
 			Router:            routerAddr,
+			RouterName:        l.RouterName(routerAddr),
 			PeerDistinguisher: key.Distinguisher,
 			PeerAddr:          pd.PerPeer.PeerAddr,
 			RIBType:           ribTypeOf(pd.PerPeer),
 			WithdrawAll:       true,
+			PeerASN:           pd.PerPeer.PeerASN,
+			PeerType:          pd.PerPeer.PeerType,
 		}})
 
 	case MsgTypeRouteMonitoring:

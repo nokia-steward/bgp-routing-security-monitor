@@ -72,6 +72,7 @@ func (s *Server) publishChange(old, updated *types.Route, source string) {
 		ev.Type = events.EventTypePostureChange
 		ev.OldPosture = old.SecurityPosture
 	}
+	s.routeEvent(&ev)
 	if source == metrics.SourceRTR {
 		ev.Timestamp = time.Now()
 		if s.rtrBatch != nil {
