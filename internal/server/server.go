@@ -65,7 +65,10 @@ type Server struct {
 	log   *slog.Logger
 	table *routetable.Table
 	// vrfs names peer instances' VRFs (the vrfs config).
-	vrfs      *vrf.Resolver
+	vrfs *vrf.Resolver
+	// groups resolves peer instances to their peer groups (the
+	// peer-groups config), for peer_down events; nil without groups.
+	groups    *peergroup.Matcher
 	bmpListen *bmp.Listener
 	vrpStore  *store.VRPStore
 	aspaStore *store.ASPAStore
@@ -160,11 +163,18 @@ type Server struct {
 	apiAddr   net.Addr
 }
 
+// routeEvent fills in what a route event's rules and payloads read besides
+// the route: its VRF, the router's sysName and the peer's groups. Every
+// route event gets it before it is matched against the rules, whether
+// emitted at once or batched by an RTR pass (RTRBatch.Add matches it then).
+func (s *Server) routeEvent(ev *events.Event) {
+	ev.VRF = s.vrfs.Of(ev.Route)
+	ev.RouterName = s.bmpListen.RouterName(ev.Route.Router)
+	ev.PeerGroups = s.engine.Profile(ev.Route).Groups
+}
+
 // emitEvent hands ev to the event engine.
 func (s *Server) emitEvent(ev events.Event) {
-	if ev.Route != nil {
-		ev.VRF = s.vrfs.Of(ev.Route)
-	}
 	if s.testEmitted != nil {
 		s.testEmitted(ev)
 	}
@@ -265,6 +275,7 @@ func New(cfg *config.Config, log *slog.Logger) (*Server, error) {
 		return nil, err
 	}
 	engine.SetPeerGroups(groups)
+	srv.groups = groups
 	srv.bmpListen.SetInitiationHook(func(router netip.Addr) {
 		srv.vrfs.Invalidate(router)
 		groups.Invalidate(router)
@@ -655,13 +666,16 @@ func (s *Server) ingestLoop(ctx context.Context) {
 			stop()
 			return
 		}
+		// Whether the event's session was superseded, read before
+		// acceptEvent forgets it on the session's end.
+		_, superseded := s.retired[ev.Session]
 		if s.acceptEvent(ev) {
 			switch {
 			case ev.Route != nil:
 				count++
 				s.ingestRoute(*ev.Route, ev.Session, count)
 			case ev.Withdrawal != nil:
-				s.ingestWithdrawal(*ev.Withdrawal, ev.Session)
+				s.applyWithdrawal(*ev.Withdrawal, ev.Session, superseded)
 			}
 			if s.testAfterEvent != nil {
 				s.testAfterEvent(ev)
@@ -1018,20 +1032,42 @@ func (s *Server) ingestRoute(r types.Route, session, count uint64) {
 	}
 }
 
-// ingestWithdrawal applies a withdrawal from BMP session session: one
+// ingestWithdrawal applies a withdrawal from BMP session session, a live
+// session: see applyWithdrawal.
+func (s *Server) ingestWithdrawal(w types.Withdrawal, session uint64) {
+	s.applyWithdrawal(w, session, false)
+}
+
+// applyWithdrawal applies a withdrawal from BMP session session: one
 // withdrawn route, every route of a peer that went down, or every route of a
 // session that ended. Withdraw-alls only remove routes the session owns, so a
 // stale session closing cannot remove what a newer session re-announced.
-func (s *Server) ingestWithdrawal(w types.Withdrawal, session uint64) {
+// superseded says a newer session from the same router replaced session.
+func (s *Server) applyWithdrawal(w types.Withdrawal, session uint64, superseded bool) {
 	// A withdraw-all is detached from the owner index here, in stream
 	// order, so routes announced after it are not taken with it; its
-	// routes are then removed a chunk at a time by stepRemovals.
+	// routes are then removed a chunk at a time by stepRemovals. Its
+	// peer_down events go out here too, in stream order, not when
+	// stepRemovals finishes.
 	switch {
 	case w.SessionEnd:
-		s.queueRemoval(&pendingRemoval{rm: s.table.DetachSession(session), session: session})
+		rm := s.table.DetachSession(session)
+		// A superseded session's end (the router reconnected) removes only
+		// what the newer session has not re-announced: its peer_downs are
+		// for the instances that still had routes, under their own cause.
+		// An instance whose routes all moved has nothing detached here,
+		// and gets none.
+		cause := events.PeerDownCauseSessionEnd
+		if superseded {
+			cause = events.PeerDownCauseSessionSuperseded
+		}
+		s.emitPeerDowns(w, rm, cause)
+		s.queueRemoval(&pendingRemoval{rm: rm, session: session})
 		return
 	case w.WithdrawAll:
-		s.queueRemoval(&pendingRemoval{rm: s.table.DetachPeer(w.Peer(), session, w.RIBType), session: session,
+		rm := s.table.DetachPeer(w.Peer(), session, w.RIBType)
+		s.emitPeerDowns(w, rm, events.PeerDownCausePeerDown)
+		s.queueRemoval(&pendingRemoval{rm: rm, session: session,
 			peer: w.Peer(), locRIB: w.RIBType == types.LocRIB})
 		return
 	}
@@ -1045,7 +1081,7 @@ func (s *Server) ingestWithdrawal(w types.Withdrawal, session uint64) {
 		return // nothing to withdraw, or a newer session owns the route
 	}
 	if s.eventEngine != nil && withdrawn != nil && withdrawn.OwnerSession <= session && !key.RIBType.IsAdjRIBOut() {
-		s.emitEvent(events.Event{
+		ev := events.Event{
 			ID:         events.NewID(),
 			Timestamp:  time.Now(),
 			Type:       events.EventTypeRouteWithdraw,
@@ -1053,8 +1089,82 @@ func (s *Server) ingestWithdrawal(w types.Withdrawal, session uint64) {
 			OldPosture: withdrawn.SecurityPosture,
 			RouterID:   w.Router.String(), // the monitored router; it was the peer's address
 			Source:     events.SourceBMP,
-		})
+		}
+		s.routeEvent(&ev)
+		s.emitEvent(ev)
 	}
+}
+
+// emitPeerDowns emits one peer_down event per peer instance of withdraw-all
+// w, whose routes rm detached: for a Peer Down, its one instance, with or
+// without routes left; for a session end, superseded or not, each instance
+// the session still owned routes of. The route counts are rm's, known at detach time: the routes
+// detached in stream order as w was applied, before stepRemovals removes
+// them (see routetable.DetachedInstance).
+//
+// Like a single route's withdrawal, an Adj-RIB-Out instance gets none: a
+// Peer Down sent for the peer's Adj-RIB-Out (RFC 8671 O flag), or a session
+// end's instance with only Adj-RIB-Out routes. Adj-RIB-Out routes are not
+// counted. A Loc-RIB instance does get one (RFC 9069): on a router that
+// exports only its Loc-RIB, that is the only sign that a VRF's table, and
+// any default route in it, is gone.
+func (s *Server) emitPeerDowns(w types.Withdrawal, rm *routetable.Removal, cause string) {
+	if s.eventEngine == nil {
+		return
+	}
+	insts := rm.Instances()
+	if w.WithdrawAll {
+		if w.RIBType.IsAdjRIBOut() {
+			return
+		}
+		d := routetable.DetachedInstance{Peer: w.Peer(), LocRIB: w.RIBType == types.LocRIB}
+		if len(insts) > 0 {
+			d = insts[0] // DetachPeer detaches one instance at most
+		}
+		// The Peer Down's own per-peer header says who the peer is, even
+		// when it had no routes left.
+		if w.PeerASN != 0 || d.PeerASN == 0 {
+			d.PeerASN, d.PeerType = w.PeerASN, w.PeerType
+		}
+		s.emitPeerDown(w, d, cause)
+		return
+	}
+	for _, d := range insts {
+		if d.Routes == 0 {
+			continue // Adj-RIB-Out routes only
+		}
+		s.emitPeerDown(w, d, cause)
+	}
+}
+
+// emitPeerDown emits the peer_down event of one instance d of withdraw-all w.
+func (s *Server) emitPeerDown(w types.Withdrawal, d routetable.DetachedInstance, cause string) {
+	ref := d.Peer
+	name := w.RouterName
+	if name == "" {
+		name = s.bmpListen.RouterName(ref.Router)
+	}
+	var groups []string
+	if d.LocRIB {
+		// A Loc-RIB instance has no neighbor: the groups that match it on
+		// router and VRF alone (per route, a Loc-RIB route matches on its
+		// path's neighbor AS too).
+		groups = s.groups.ForLocRIB(ref.Router, ref.Distinguisher, 0).Groups
+	} else {
+		groups = s.groups.ForPeer(ref, d.PeerASN).Groups
+	}
+	s.emitEvent(events.Event{
+		ID:         events.NewID(),
+		Timestamp:  time.Now(),
+		Type:       events.EventTypePeerDown,
+		RouterID:   ref.Router.String(),
+		RouterName: name,
+		VRF:        s.vrfs.OfPeer(ref),
+		PeerGroups: groups,
+		Source:     events.SourceBMP,
+		PeerDown: &events.PeerDown{Router: ref.Router, Peer: ref.Addr, PeerASN: d.PeerASN,
+			Distinguisher: ref.Distinguisher, PeerType: d.PeerType, Cause: cause, Routes: d.Routes},
+	})
 }
 
 func (s *Server) queueRemoval(p *pendingRemoval) {
