@@ -66,6 +66,9 @@ type e2eConfig struct {
 	// how often serve evaluates data age between syncs.
 	staleThreshold time.Duration
 	dataTick       time.Duration
+	// vrfs and peerGroups are the vrfs and peer-groups config.
+	vrfs       []config.VRFConfig
+	peerGroups []config.PeerGroupConfig
 }
 
 // webhookSink is the webhook endpoint: it records every POST.
@@ -158,6 +161,7 @@ func startE2E(t *testing.T, ec e2eConfig) *e2e {
 	cfg.Validation.ASPADefaultProcedure = "upstream"
 	cfg.Events.RTRBulkThreshold = ec.bulkThreshold
 	cfg.RTR.StaleThreshold = ec.staleThreshold
+	cfg.VRFs, cfg.PeerGroups = ec.vrfs, ec.peerGroups
 	if ec.snapshotDir != "" {
 		cfg.Persistence = config.PersistenceConfig{Enabled: true, SnapshotDir: ec.snapshotDir, StaleEvictionTimeout: time.Hour}
 	}

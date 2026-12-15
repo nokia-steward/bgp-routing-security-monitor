@@ -771,17 +771,31 @@ events:
 |---|---|
 | `posture` | Fires whenever a route currently has one of the listed postures: any [posture](security-postures.md) but `pending`, which no event has (a route is validated before its event), so a rule with it is refused |
 | `posture_change` | Fires when a route's posture *changes* to one of the listed values |
-| `prefix` | Fires on routes matching a specific prefix |
+| `prefix` | Fires on routes matching `prefix` or one of `prefixes`. `match: longer` (the default) matches a listed prefix and every route more specific than it, so `0.0.0.0/0` matches every IPv4 route; `match: exact` matches the listed prefixes only |
 | `asn` | Fires when a route involves one of the listed ASNs. `asn_match: origin` (default) matches the origin only; `asn_match: path` matches any ASN in the full path |
 | `protected_asn` | Fires when an origin-invalid route hijacks a prefix authorised for one of the listed ASNs |
 | `cache_unhealthy` | Fires when an RTR cache becomes unreachable |
-| `source` | Fires on events whose change came from one of `sources`: `bmp` (a BMP announcement or withdrawal) or `rtr` (revalidation after an RTR update). Use it in a `compound` trigger to keep a rule to one kind of change |
+| `source` | Fires on events whose change came from one of `sources`: `bmp` (a BMP announcement or withdrawal) or `rtr` (revalidation after an RTR update). Use it in a `compound` trigger to keep a rule to one kind of change. It never matches a `peer_down` event, though its payload says `source: bmp`; select those with `event` |
 | `rtr_bulk_change` | Fires once for a revalidation pass that changes the posture of more routes than `events.rtr-bulk-threshold`, whether or not another rule matches them (see [RTR bulk guard](#rtr-bulk-guard)) |
 | `rtr_stale` | Fires once when an RTR cache's data starts a stale episode: it syncs, but its VRPs and ASPAs have not changed for longer than its threshold (see `rtr.stale-threshold`). Notification actions only (webhook, log), never FlowSpec |
 | `rtr_data_regressed` | Fires when an RTR cache returns to a data set it served earlier, e.g. a reconnect to a lagging anycast node. Notification actions only, never FlowSpec |
 | `rtr_update_impact` | Fires once for an RTR update that reaches one of its thresholds: `min_coverage_lost` (routes whose ROA or ASPA coverage was lost, default 10), `min_newly_invalid` (default 10), `min_routes_changed` (default 0, off) and `min_masked` (changes another cache masked, default 0, off); `full_syncs: false` skips full syncs (default true). The defaults are provisional: validated only on an 18-route lab, to be tuned on a full-table deployment. Every threshold 0 is a configuration error. Notification actions only, never FlowSpec (see [RTR update impact](#rtr-update-impact)) |
 | `rib` | Fires on routes in one of the RIBs in `ribs`: `adj-rib-in-pre` (or `pre-policy`), `adj-rib-in-post` (or `post-policy`), `loc-rib`, `adj-rib-out-pre`, `adj-rib-out-post`. Use it in a `compound` trigger to keep a rule to some RIBs. An empty `ribs` or an unknown name is a configuration error |
-| `compound` | Combines sub-`triggers` with an `operator` of `and` or `or` |
+| `event` | Fires on the kinds of event in `events`: `announce` (`new_route`), `update` (`posture_change`), `withdraw` (`route_withdraw`) and `peer_down`. An unknown name is a configuration error |
+| `vrf` | Fires on route and `peer_down` events in one of the VRFs in `vrfs`: configured names, `global` or `unnamed`. An unknown name stops RAVEN from starting |
+| `peer_group` | Fires on route and `peer_down` events whose peer is in one of the peer groups in `peer_groups`; a peer in several groups matches any of them. An unknown name stops RAVEN from starting |
+| `router` | Fires on route and `peer_down` events from one of the routers in `routers`: an address or CIDR, or a BMP sysName glob |
+| `peer` | Fires on route and `peer_down` events whose BGP peer is one of `peers`: an address or CIDR |
+| `compound` | Combines sub-`triggers` with an `operator` of `and` or `or`, or negates one with `not`. Route conditions (`prefix`, `rib`, postures, `asn`, `protected_asn`) never match a `peer_down` event, nor does `not` around them. See [Rule Conditions](active-response.md#rule-conditions) |
+
+Each trigger reads only its own keys. A key another trigger type reads,
+such as `match` on a `vrf` trigger or `postures` on a `prefix` trigger,
+stops RAVEN from starting, and `raven config check` reports it with the
+rule, the trigger type and the key:
+
+```
+config validation failed: events.rules[0] (default-in-global-table): trigger: sub-trigger[1]: key "match" does not apply to trigger type vrf (only to prefix)
+```
 
 **Action types:**
 
@@ -829,8 +843,14 @@ authorized originators in matched VRPs — present only when there are covering 
 `source` says what made the change: `bmp` (an announcement or withdrawal)
 or `rtr` (revalidation after an RTR update, which also carries the cache's
 `serial`). `type` is `new_route`, `posture_change`, `route_withdraw`,
-`cache_unhealthy`, `rtr_bulk_change`, `rtr_stale`, `rtr_data_regressed` or
-`rtr_update_impact`. `update_ids` names the RTR updates an RTR event is
+`peer_down`, `cache_unhealthy`, `rtr_bulk_change`, `rtr_stale`,
+`rtr_data_regressed` or `rtr_update_impact`. `router_name` (the router's
+BMP sysName) and `peer_groups` (the peer's groups, in config order) are
+present when known. A `peer_down` payload names the peer instance in the
+route fields, has `prefix` and `rib` `""`, and adds a `peer_down` object
+with `cause` (`peer_down`, `session_end` or `session_superseded`) and
+`routes_removed`; see
+[Peer Down Events](active-response.md#peer-down). `update_ids` names the RTR updates an RTR event is
 about, as `<cache_id>/<session_id>/<serial>`: the update an
 `rtr_update_impact` event reports, the updates of an `rtr_bulk_change`
 pass, and the update whose data an `rtr_stale` or `rtr_data_regressed`

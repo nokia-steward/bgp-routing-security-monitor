@@ -88,8 +88,16 @@ type Withdrawal struct {
 	RIBType     RIBType
 	WithdrawAll bool // if true, withdraw all of the session's routes from the peer
 	// SessionEnd withdraws every route the session owns, from any peer.
-	// PeerAddr and Prefix are ignored.
+	// PeerAddr and Prefix are ignored; Router is the session's router.
 	SessionEnd bool
+	// On a WithdrawAll or SessionEnd, for the peer_down events they
+	// produce: RouterName is the router's BMP sysName as the withdrawal
+	// was sent ("" if not known), read then because a session's router
+	// is forgotten as it ends; PeerASN and PeerType are the Peer Down's
+	// per-peer header's (WithdrawAll only).
+	RouterName string
+	PeerASN    uint32
+	PeerType   uint8
 }
 
 // IngestEvent is one item on the BMP ingest stream. Exactly one of Route or
