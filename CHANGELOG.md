@@ -250,6 +250,7 @@ the entries below.
   same way: it no longer suggests the monitored router as a provider of
   every neighbor it hears from. New counter
   `raven_bmp_leading_local_as_stripped_total{router}`.
+- The contributing and install guides give the Go version that `go.mod` requires, 1.25.
 - `validation.rov: false` skipped ASPA as well as ROV, so route leaks went
   unseen, and routes were left with ROV `Valid` and no posture. And RTR
   revalidation ran ROV anyway, so after the first RTR update routes had ROV
