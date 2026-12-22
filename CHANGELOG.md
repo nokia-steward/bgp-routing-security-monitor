@@ -255,6 +255,7 @@ the entries below.
   revalidation ran ROV anyway, so after the first RTR update routes had ROV
   states. Now ROV is off everywhere it is derived (ingest, revalidation, the
   API's VRP trace, snapshot restore) and ASPA runs.
+- The CLI reference documents `raven config check` and `raven serve --demo`.
 - `lab/demo-master.sh global-setup` built `raven.global.yaml` from
   `raven.yaml` with a second `external:` section, a duplicate key
   `raven serve` cannot parse, so RAVEN did not restart. It now switches

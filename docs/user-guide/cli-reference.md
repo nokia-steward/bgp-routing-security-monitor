@@ -13,7 +13,7 @@ These persistent flags are accepted by every command:
 | Flag | Default | Description |
 |---|---|---|
 | `--address` | `localhost:11020` | RAVEN daemon address for CLI queries |
-| `--config` | `./raven.yaml` | Config file path (search order: `./raven.yaml`, then `/etc/raven/raven.yaml`). Only `serve` reads the daemon config |
+| `--config` | `./raven.yaml` | Config file path (search order: `./raven.yaml`, then `/etc/raven/raven.yaml`). Read by `serve`, `config check` and `check global` |
 | `--log-level` | `info` | Log level: `debug`, `info`, `warn`, `error` |
 | `--log-format` | `json` | Log format: `json` or `text` |
 
@@ -45,6 +45,10 @@ raven serve --config /etc/raven/raven.yaml
 raven serve --config raven.yaml
 ```
 
+| Flag | Default | Description |
+|---|---|---|
+| `--demo` | `false` | Use three built-in test VRPs instead of the RTR caches |
+
 RAVEN runs in the foreground. Use systemd, screen, or tmux for production.
 
 **What happens on startup:**
@@ -55,6 +59,18 @@ RAVEN runs in the foreground. Use systemd, screen, or tmux for production.
 4. Connects to RTR caches — downloads VRPs and ASPA data
 5. Starts BMP listener — waits for router connections
 6. As routers connect, receives table dumps and begins validation
+
+---
+
+## raven config check
+
+Check a config file the way `raven serve` loads it, without starting the
+daemon. Exits 1 if `raven serve` would not start. See
+[Unknown keys](configuration.md#unknown-keys-and-raven-config-check).
+
+```bash
+raven config check --config /etc/raven/raven.yaml
+```
 
 ---
 
