@@ -6,23 +6,21 @@ environments.
 
 ## Single Instance Capacity
 
-A single RAVEN instance on modest hardware handles:
+Memory sets the limit. A route is one prefix from one peer in one RIB:
 
-| Scenario | Routes | RAM | CPU |
-|---|---|---|---|
-| Small network, 1-2 routers, partial table | ~100K routes | ~512MB | minimal |
-| Medium network, 5 routers, full DFZ | ~5M routes | ~4GB | 1-2 cores |
-| Large network, 10+ routers, full DFZ per router | ~120M routes | ~16GB | 4 cores |
-
-The memory target for a full-table multi-router deployment is under 16GB RSS.
-RAVEN uses a compressed prefix trie (BART) for memory-efficient route storage.
+| Routes | Live heap | RAM to plan |
+|---|---|---|
+| 100K | ~0.6GB | 2GB |
+| 1M | ~3GB | 6GB |
+| 2.8M | ~7.5GB (measured) | 16GB |
+| 5M | ~13GB | 32GB |
 
 ## Sizing Guidelines
 
 **RAM:**
-The dominant factor is the number of routes in the Route Table. Each route
-object is approximately 512 bytes. Budget 1GB RAM per 1M routes, plus 2GB
-baseline for the RPKI cache and process overhead.
+The number of routes decides. The deployment measured above uses about 2.7KB
+of live heap per route, RPKI data included. Plan for twice the live heap (see
+[Setting a Go Memory Limit](#setting-a-go-memory-limit)).
 
 **CPU:**
 RAVEN is designed for high throughput on the BMP ingestion hot path. During
