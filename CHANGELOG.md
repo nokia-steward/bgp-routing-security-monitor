@@ -238,6 +238,7 @@ the entries below.
 - A route whose AS_PATH has an AS_SET had ASPA `Unverifiable` with no
   `aspa_reason`. The reason now names the segment, for example
   `not ASPA-verified: AS_PATH segment 2 is an AS_SET {64500 64501}`.
+- The README and the install guide pull the published image.
 - ASPA verified the hop into the monitored router itself on Adj-RIB-In routes
   from FRR 10.2, which puts the router's own AS first in the AS_PATHs it
   reports over BMP, pre- and post-policy. That hop, which the draft never
