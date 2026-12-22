@@ -282,6 +282,7 @@ the entries below.
   collector running constantly. It shows a systemd drop-in, how to check
   the running process's environment, and the Docker flag.
 - Ingest of re-announced routes is about 13% faster.
+- Each route takes about 370 bytes less (23%), and queries by origin AS or posture are at least 5 times faster in the table.
 
 ### Fixed
 - `raven check stealthy` showed a `secured` or `path-only` route's RIB state

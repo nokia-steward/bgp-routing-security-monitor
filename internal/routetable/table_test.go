@@ -189,17 +189,17 @@ func TestWithdrawAllFromPeerCleansAllIndexes(t *testing.T) {
 	}
 
 	// Origin-ASN and posture indexes hold no key for the downed peer.
-	for asn, keys := range tbl.asnIdx {
-		for k := range keys {
-			if k.Peer.Addr == down {
-				t.Errorf("ASN index AS%d still holds %v", asn, k)
+	for asn, routes := range tbl.asnIdx {
+		for r := range routes {
+			if r.PeerAddr == down {
+				t.Errorf("ASN index AS%d still holds %v", asn, r.Key())
 			}
 		}
 	}
-	for posture, keys := range tbl.postureIdx {
-		for k := range keys {
-			if k.Peer.Addr == down {
-				t.Errorf("posture index %q still holds %v", posture, k)
+	for posture, routes := range tbl.postureIdx {
+		for r := range routes {
+			if r.PeerAddr == down {
+				t.Errorf("posture index %q still holds %v", posture, r.Key())
 			}
 		}
 	}
@@ -211,11 +211,21 @@ func TestWithdrawAllFromPeerCleansAllIndexes(t *testing.T) {
 	}
 }
 
+// listsKey reports whether set holds a route under key.
+func listsKey(set routeSet, key types.RouteKey) bool {
+	for r := range set {
+		if r.Key() == key {
+			return true
+		}
+	}
+	return false
+}
+
 // postureListings returns every posture whose index entry lists key.
 func postureListings(tbl *Table, key types.RouteKey) []types.SecurityPosture {
 	var out []types.SecurityPosture
 	for posture, set := range tbl.postureIdx {
-		if _, ok := set[key]; ok {
+		if listsKey(set, key) {
 			out = append(out, posture)
 		}
 	}
@@ -226,7 +236,7 @@ func postureListings(tbl *Table, key types.RouteKey) []types.SecurityPosture {
 func asnListings(tbl *Table, key types.RouteKey) []uint32 {
 	var out []uint32
 	for asn, set := range tbl.asnIdx {
-		if _, ok := set[key]; ok {
+		if listsKey(set, key) {
 			out = append(out, asn)
 		}
 	}

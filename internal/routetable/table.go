@@ -37,31 +37,18 @@ type Table struct {
 	prefixMu  sync.RWMutex
 	prefixIdx bart.Table[[]types.RouteKey]
 
-	// Secondary index: origin ASN -> route keys, of every RIB
+	// The two secondary indexes hold the very routes the shards hold, so they
+	// are only written under the route's shard lock. Lock order: shard, then
+	// asnMu or postureMu.
+
+	// Secondary index: origin ASN -> routes, of every RIB
 	asnMu  sync.RWMutex
-	asnIdx map[uint32]keySet
+	asnIdx map[uint32]routeSet
 
-	// Secondary index: security posture -> route keys, of the default
-	// view's routes only (types.DefaultView: Adj-RIB-In pre-policy and
-	// Loc-RIB; see Insert)
+	// Secondary index: security posture -> routes, of the default view only
+	// (types.DefaultView: Adj-RIB-In pre-policy and Loc-RIB; see Insert)
 	postureMu  sync.RWMutex
-	postureIdx map[types.SecurityPosture]keySet
-}
-
-// keySet is the set of route keys under one ASN or posture index entry.
-// These entries used to be slices, scanned linearly on every insert and
-// removal; with about a million keys under a single posture that made index
-// maintenance quadratic.
-type keySet map[types.RouteKey]struct{}
-
-// keys copies the set's members. Callers hold the index's lock: a map must
-// not be read while another goroutine writes it.
-func (s keySet) keys() []types.RouteKey {
-	out := make([]types.RouteKey, 0, len(s))
-	for k := range s {
-		out = append(out, k)
-	}
-	return out
+	postureIdx map[types.SecurityPosture]routeSet
 }
 
 type shard struct {
@@ -100,9 +87,21 @@ func ownerKeyOf(session uint64, peer types.PeerRef, rib types.RIBType) ownerKey 
 }
 
 // routeSet is keyed by pointer rather than RouteKey: 8 bytes per route
-// instead of 64, and a pointer also tells a route apart from a later
-// announcement stored under the same key.
+// instead of 96, and a pointer also tells a route apart from a later
+// announcement stored under the same key. It is a map rather than a slice
+// because a set can hold most of the table, and removal must not scan it.
 type routeSet map[*types.Route]struct{}
+
+// in lists the set's routes that are in ribs. The caller holds the set's lock.
+func (s routeSet) in(ribs types.RIBSet) []*types.Route {
+	out := make([]*types.Route, 0, len(s))
+	for r := range s {
+		if ribs.Has(r.RIBType) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
 
 // own indexes r under its owner. The caller holds s.mu.
 func (s *shard) own(r *types.Route) {
@@ -194,8 +193,8 @@ func (t *Table) ListRoutes(ctx context.Context, f Filter) ([]types.Route, error)
 func New() *Table {
 	t := &Table{
 		shards:     make([]shard, defaultShards),
-		asnIdx:     make(map[uint32]keySet),
-		postureIdx: make(map[types.SecurityPosture]keySet),
+		asnIdx:     make(map[uint32]routeSet),
+		postureIdx: make(map[types.SecurityPosture]routeSet),
 	}
 	for i := range t.shards {
 		t.shards[i].routes = make(map[types.RouteKey]*types.Route)
@@ -231,6 +230,12 @@ func (t *Table) Insert(route *types.Route) {
 		}
 		s.own(route)
 	}
+	t.reindexASN(old, route)
+	// The default view's routes only, the view the status posture counts
+	// report: a router sending pre- and post-policy would count twice.
+	if types.DefaultView.Has(key.RIBType) {
+		t.reindexPosture(old, route)
+	}
 	s.mu.Unlock()
 
 	// Update prefix index. It holds keys, not routes, so a re-announcement
@@ -243,74 +248,74 @@ func (t *Table) Insert(route *types.Route) {
 		}
 		t.prefixMu.Unlock()
 	}
+}
 
-	// Update ASN index. A re-announcement with a new origin arrives as a new
-	// route for the same key, so the old origin's entry must be dropped.
-	originASN := route.OriginASN()
-	t.asnMu.Lock()
+// reindexASN lists updated in the origin index in place of old; either may be
+// nil. The caller holds the route's shard lock.
+func (t *Table) reindexASN(old, updated *types.Route) {
+	var oldASN, asn uint32
 	if old != nil {
-		if oldASN := old.OriginASN(); oldASN != 0 && oldASN != originASN {
-			t.unindexASN(oldASN, key)
-		}
+		oldASN = old.OriginASN()
 	}
-	if originASN != 0 {
-		addKey(t.asnIdx, originASN, key)
+	if updated != nil {
+		asn = updated.OriginASN()
 	}
-	t.asnMu.Unlock()
-
-	// Update posture index: the default view's routes only, the view the
-	// status posture counts report. It used to take every RIB, so a router
-	// sending pre- and post-policy was counted twice. A route not validated
-	// yet is indexed as pending (types.PostureOf).
-	if types.DefaultView.Has(key.RIBType) {
-		posture := types.PostureOf(route)
-		t.postureMu.Lock()
-		t.unindexPostureExcept(key, posture)
-		addKey(t.postureIdx, posture, key)
-		t.postureMu.Unlock()
+	t.asnMu.Lock()
+	defer t.asnMu.Unlock()
+	// Added first, so an entry the route stays under is never dropped and
+	// made again.
+	if asn != 0 {
+		addRoute(t.asnIdx, asn, updated)
+	}
+	if oldASN != 0 && (old != updated || oldASN != asn) {
+		removeRoute(t.asnIdx, oldASN, old)
 	}
 }
 
-// unindexPostureExcept removes key from every posture index entry other than
-// keep. The caller holds postureMu.
-//
-// The old posture is not read off the stored route. RevalidateAll used to
-// change a route's posture in place and re-insert the same pointer, so by
-// the time Insert ran the stored route already carried the new posture, and
-// checking it left the key listed under every posture it had ever had.
-// Routes are no longer changed in place (see Replace), but there are only a
-// handful of postures, so clearing them all stays cheap and safe.
-func (t *Table) unindexPostureExcept(key types.RouteKey, keep types.SecurityPosture) {
-	for posture, set := range t.postureIdx {
-		if posture != keep {
-			delete(set, key)
-			if len(set) == 0 {
-				delete(t.postureIdx, posture)
-			}
-		}
+// reindexPosture lists updated in the posture index in place of old; either
+// may be nil. A route not validated yet is listed as pending
+// (types.PostureOf). The caller holds the route's shard lock.
+func (t *Table) reindexPosture(old, updated *types.Route) {
+	t.postureMu.Lock()
+	defer t.postureMu.Unlock()
+	if updated != nil {
+		addRoute(t.postureIdx, types.PostureOf(updated), updated)
 	}
-}
-
-// unindexASN removes key from asn's index entry, dropping the entry once it
-// is empty so the map does not keep one per origin ever seen. The caller
-// holds asnMu.
-func (t *Table) unindexASN(asn uint32, key types.RouteKey) {
-	if set, ok := t.asnIdx[asn]; ok {
-		delete(set, key)
-		if len(set) == 0 {
-			delete(t.asnIdx, asn)
+	if old == nil {
+		return
+	}
+	if old != updated {
+		removeRoute(t.postureIdx, types.PostureOf(old), old)
+		return
+	}
+	// The stored route itself, inserted again: if its posture was changed in
+	// place, the entry it is listed under is not known.
+	for posture := range t.postureIdx {
+		if posture != types.PostureOf(updated) {
+			removeRoute(t.postureIdx, posture, old)
 		}
 	}
 }
 
-// addKey adds key to idx[k], creating the entry if needed.
-func addKey[K comparable](idx map[K]keySet, k K, key types.RouteKey) {
+// addRoute adds r to idx[k], creating the entry if needed.
+func addRoute[K comparable](idx map[K]routeSet, k K, r *types.Route) {
 	set, ok := idx[k]
 	if !ok {
-		set = keySet{}
+		set = routeSet{}
 		idx[k] = set
 	}
-	set[key] = struct{}{}
+	set[r] = struct{}{}
+}
+
+// removeRoute removes r from idx[k], dropping the entry once it is empty so
+// the index does not keep one per key ever seen.
+func removeRoute[K comparable](idx map[K]routeSet, k K, r *types.Route) {
+	if set, ok := idx[k]; ok {
+		delete(set, r)
+		if len(set) == 0 {
+			delete(idx, k)
+		}
+	}
 }
 
 // Withdraw removes the route under key, whichever session owns it, and
@@ -350,6 +355,8 @@ func (t *Table) withdrawOne(key types.RouteKey, pred func(*types.Route) bool) bo
 				delete(s.perPeer, key.Peer)
 			}
 		}
+		t.reindexASN(route, nil)
+		t.reindexPosture(route, nil)
 	}
 	s.mu.Unlock()
 
@@ -367,20 +374,6 @@ func (t *Table) withdrawOne(key types.RouteKey, pred func(*types.Route) bool) bo
 		t.prefixIdx.Insert(key.Prefix, updated)
 	}
 	t.prefixMu.Unlock()
-
-	// Clean up ASN index
-	originASN := route.OriginASN()
-	if originASN != 0 {
-		t.asnMu.Lock()
-		t.unindexASN(originASN, key)
-		t.asnMu.Unlock()
-	}
-
-	// Clean up posture index. Every entry, not just route.SecurityPosture's:
-	// a revalidation may have changed the posture in place before this ran.
-	t.postureMu.Lock()
-	t.unindexPostureExcept(key, "")
-	t.postureMu.Unlock()
 	return true
 }
 
@@ -554,8 +547,8 @@ func (t *Table) removeIfCurrent(r *types.Route) bool {
 // it) or if a pending Removal has detached old (it is on its way out).
 //
 // updated must be a new object differing from old only in its validation
-// annotations (ROV, ASPA, SecurityPosture); the owner and origin indexes are
-// carried over unchanged. Routes in the table are never modified in place,
+// annotations (ROV, ASPA, SecurityPosture); it takes old's place in the owner,
+// origin and posture indexes. Routes in the table are never modified in place,
 // so readers holding old keep seeing a consistent route.
 func (t *Table) Replace(old, updated *types.Route) bool {
 	key := old.Key()
@@ -578,16 +571,9 @@ func (t *Table) Replace(old, updated *types.Route) bool {
 	delete(set, old)
 	set[updated] = struct{}{}
 
-	// Under the shard lock, so a concurrent withdrawal of the key cannot
-	// unindex it in between and leave updated's posture listed. Lock order
-	// shard → postureMu; no reader holds an index lock while taking a
-	// shard lock.
-	if updated.SecurityPosture != old.SecurityPosture && types.DefaultView.Has(key.RIBType) {
-		posture := types.PostureOf(updated)
-		t.postureMu.Lock()
-		t.unindexPostureExcept(key, posture)
-		addKey(t.postureIdx, posture, key)
-		t.postureMu.Unlock()
+	t.reindexASN(old, updated)
+	if types.DefaultView.Has(key.RIBType) {
+		t.reindexPosture(old, updated)
 	}
 	return true
 }
@@ -741,9 +727,8 @@ func (t *Table) GetByOriginASN(asn uint32) []*types.Route {
 // GetByOriginASNIn returns the routes of the RIBs ribs originated by asn.
 func (t *Table) GetByOriginASNIn(asn uint32, ribs types.RIBSet) []*types.Route {
 	t.asnMu.RLock()
-	keys := t.asnIdx[asn].keys()
-	t.asnMu.RUnlock()
-	return t.resolveKeys(keys, ribs)
+	defer t.asnMu.RUnlock()
+	return t.asnIdx[asn].in(ribs)
 }
 
 // PostureIndexed reports whether the posture index holds every route of
@@ -760,9 +745,8 @@ func (t *Table) GetByPosture(posture types.SecurityPosture) []*types.Route {
 // (see PostureIndexed).
 func (t *Table) GetByPostureIn(posture types.SecurityPosture, ribs types.RIBSet) []*types.Route {
 	t.postureMu.RLock()
-	keys := t.postureIdx[posture].keys()
-	t.postureMu.RUnlock()
-	return t.resolveKeys(keys, ribs)
+	defer t.postureMu.RUnlock()
+	return t.postureIdx[posture].in(ribs)
 }
 
 // GetByPeer returns the default view's routes from a peer address, on every
@@ -965,7 +949,7 @@ func (t *Table) getShard(key types.RouteKey) *shard {
 func (t *Table) resolveKeys(keys []types.RouteKey, ribs types.RIBSet) []*types.Route {
 	routes := make([]*types.Route, 0, len(keys))
 	for _, key := range keys {
-		// The prefix and ASN indexes hold keys of every RIB.
+		// The prefix index holds keys of every RIB.
 		if !ribs.Has(key.RIBType) {
 			continue
 		}
