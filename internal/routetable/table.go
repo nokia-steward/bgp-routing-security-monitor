@@ -233,13 +233,16 @@ func (t *Table) Insert(route *types.Route) {
 	}
 	s.mu.Unlock()
 
-	// Update prefix index
-	t.prefixMu.Lock()
-	existing, _ := t.prefixIdx.Get(route.Prefix)
-	if !containsKey(existing, key) {
-		t.prefixIdx.Insert(route.Prefix, append(existing, key))
+	// Update prefix index. It holds keys, not routes, so a re-announcement
+	// leaves it as it is.
+	if old == nil {
+		t.prefixMu.Lock()
+		existing, _ := t.prefixIdx.Get(route.Prefix)
+		if !containsKey(existing, key) {
+			t.prefixIdx.Insert(route.Prefix, append(existing, key))
+		}
+		t.prefixMu.Unlock()
 	}
-	t.prefixMu.Unlock()
 
 	// Update ASN index. A re-announcement with a new origin arrives as a new
 	// route for the same key, so the old origin's entry must be dropped.
