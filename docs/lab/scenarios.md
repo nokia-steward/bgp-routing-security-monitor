@@ -522,6 +522,7 @@ bash lab/demo-master.sh phase3
 ```
 
 This runs non-interactively:
+
 1. Origin hijack detection + webhook
 2. Flowspec rule generation + live toggle + GoBGP verification + withdraw
 3. Audit report before and after hijack
