@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
 )
@@ -378,5 +381,57 @@ func TestRetiringEndedSessionSendsNoNotice(t *testing.T) {
 	l.retire(context.Background(), sess)
 	if n := len(ingest); n != 0 {
 		t.Errorf("retiring an ended session emitted %d events, want 0", n)
+	}
+}
+
+// sessionStates returns every raven_bmp_session_state series by its router
+// label.
+func sessionStates(t *testing.T) map[string]float64 {
+	t.Helper()
+	mfs, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	states := map[string]float64{}
+	for _, mf := range mfs {
+		if mf.GetName() != "raven_bmp_session_state" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			states[m.GetLabel()[0].GetValue()] = m.GetGauge().GetValue()
+		}
+	}
+	return states
+}
+
+// A connection that ends before its Initiation (a port scan, an early reset)
+// has no router name: it must not leave a session state series behind, and
+// the series of the router at that address must keep its value.
+func TestSessionWithoutInitiationLeavesNoSeries(t *testing.T) {
+	const router = "early-close-router"
+	h := newSessionHarness(t, make(chan types.IngestEvent, 16))
+	endEarly := func() {
+		t.Helper()
+		client, done := h.connect(context.Background(), t)
+		client.Close()
+		<-done
+	}
+
+	before := sessionStates(t)
+	endEarly()
+	if after := sessionStates(t); !maps.Equal(after, before) {
+		t.Errorf("session state series %v after a session without Initiation, want %v", after, before)
+	}
+
+	client, done := h.connect(context.Background(), t)
+	send(t, client, initiationMsg(router))
+	waitFor(t, "the session to be up", func() bool { return sessionStates(t)[router] == 1 })
+	client.Close()
+	<-done
+
+	before[router] = 0
+	endEarly()
+	if after := sessionStates(t); !maps.Equal(after, before) {
+		t.Errorf("session state series %v after the router's session ended, want %v", after, before)
 	}
 }

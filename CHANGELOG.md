@@ -39,6 +39,9 @@ the entries below.
   into it; `raven watch` lines gain `router:` and `vrf:`. Scripts that parse
   the table output by column position need updating; the JSON only gains
   fields.
+- `deploy/prometheus/raven-alerts.yml` no longer filters address and port
+  router labels in the BMP alerts. Upgrade RAVEN before you load the new
+  rules (see Fixed).
 
 ### Added
 - Named VRFs (see the [Named VRFs](docs/user-guide/vrfs.md) guide):
@@ -230,6 +233,9 @@ the entries below.
   the running process's environment, and the Docker flag.
 
 ### Fixed
+- A BMP connection that ends before its Initiation message, such as a port
+  scan, no longer leaves a `raven_bmp_session_state` series at 0 until RAVEN
+  restarts.
 - `raven rtr impact`'s `by_peer` merged peers across instances: it was keyed
   by router, peer address and AS, so the same CE address in two VRFs, and
   every VRF's Loc-RIB on a router (all at the zero address), were one entry.

@@ -20,11 +20,6 @@
 #     since RAVEN started has no raven_rtr_session_state series; it does
 #     have raven_rtr_data_expired (set to 0 when its client starts), which
 #     RavenRTRSessionDown uses to catch it.
-#   - A BMP session that ends before its Initiation message leaves a
-#     raven_bmp_session_state series at 0 whose router label is the
-#     session's source address and port (e.g. 192.0.2.10:54321), not a
-#     sysName. It never clears, so the BMP alerts ignore router labels of
-#     that shape.
 #   - go_gc_gomemlimit_bytes and process_* come from the default registry's
 #     Go and process collectors (process_* on Linux only). With GOMEMLIMIT
 #     unset, go_gc_gomemlimit_bytes is math.MaxInt64 (about 9.22e18); the
@@ -86,7 +81,7 @@ groups:
           description: "No RTR sync with cache {{ $labels.cache }} has completed within its Expire Interval on RAVEN {{ $labels.instance }}. RAVEN still validates with the last data received, which may now be wrong."
 
       - alert: RavenBMPSessionDown
-        expr: raven_bmp_session_state{router!~"(\\[[0-9A-Fa-f:.]+\\]|[0-9.]+):[0-9]+"} == 0
+        expr: raven_bmp_session_state == 0
         for: 2m
         labels:
           severity: critical
@@ -98,7 +93,7 @@ groups:
         # Up, and no BMP message (peer up/down, route monitoring) counted for
         # the router over 15m, including a router with no counter yet.
         expr: |
-          raven_bmp_session_state{router!~"(\\[[0-9A-Fa-f:.]+\\]|[0-9.]+):[0-9]+"} == 1
+          raven_bmp_session_state == 1
           unless on (job, instance, router)
           (sum by (job, instance, router) (increase(raven_bmp_messages_total[15m])) > 0)
         for: 5m

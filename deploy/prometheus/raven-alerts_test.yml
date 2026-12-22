@@ -256,22 +256,6 @@ tests:
               summary: "BMP session from router edge1 is down on localhost:9595"
               description: "Router edge1 has had no BMP session with RAVEN localhost:9595 for 2 minutes; its routes have been withdrawn from the route table. The series stays at 0 until the router reconnects or RAVEN restarts, so a decommissioned router keeps this alert firing until then."
 
-  - name: RavenBMPSessionDown does not fire for up routers or pre-Initiation address series
-    interval: 1m
-    input_series:
-      - series: 'raven_bmp_session_state{job="raven", instance="localhost:9595", router="edge1"}'
-        values: '1x15'
-      # Sessions that ended before their Initiation message: labelled with
-      # source address and port, never cleared.
-      - series: 'raven_bmp_session_state{job="raven", instance="localhost:9595", router="192.0.2.10:54321"}'
-        values: '0x15'
-      - series: 'raven_bmp_session_state{job="raven", instance="localhost:9595", router="[2001:db8::10]:40001"}'
-        values: '0x15'
-    alert_rule_test:
-      - eval_time: 15m
-        alertname: RavenBMPSessionDown
-        exp_alerts: []
-
   # ------------------------------------------------------ RavenBMPIngestStuck
   - name: RavenBMPIngestStuck fires when the session is up but messages stop
     interval: 1m
