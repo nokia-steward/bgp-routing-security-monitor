@@ -407,10 +407,10 @@ group has a `name`, a `match` and the settings it sets:
 | Key | Meaning |
 |---|---|
 | `name` | Letters, digits, `.`, `_` and `-`; unique |
-| `match` | The peers the group covers: `routers` (address, CIDR or sysName glob), `vrfs` (configured names, `global`, `unnamed`), `rds`, `peers` (addresses or CIDRs), `asns` (numbers or ranges such as `64512-65534`). Every key given must match; within one, any value. An empty `match` covers every peer |
+| `match` | The peers the group covers: `routers` (address, CIDR or sysName glob), `vrfs` (configured names, `global`, `unnamed`), `rds`, `peers` (addresses or CIDRs), `asns` (numbers or ranges such as `64512-65534`). Every key given must match; within one, any value. An empty `match` covers every peer; an empty list (`vrfs: []`) is refused |
 | `rov` | `true` or `false`: overrides `validation.rov` |
 | `aspa` | `true` or `false`: overrides `validation.aspa` |
-| `neighbor-role` | `provider`, `customer`, `peer`, `rs` or `rs-client`, as in `aspa-peers`: picks the ASPA procedure where no `aspa-peers` entry names the peer |
+| `neighbor-role` | `provider`, `customer`, `peer`, `rs` or `rs-client`, as in `aspa-peers`: picks the ASPA procedure where no `aspa-peers` entry names the peer; not applied to iBGP peers (see below) |
 
 **Resolution.** A peer is matched against every group, in order. Each
 setting is taken from the **first matching group that sets it**; a
@@ -456,6 +456,17 @@ A Loc-RIB route has no neighbor address (RFC 9069): it matches on its
 router, VRF and neighbor AS, the first AS of its path. A group whose
 `match` lists `peers` never matches it.
 
+**iBGP peers.** A group's `neighbor-role` does not apply to an iBGP peer,
+one whose AS is the router's own. An iBGP peer does not add its AS to the
+path, so the neighbor-AS check that a role turns on would fail every route
+it sends. A group matched on a VRF covers the route reflectors too, so the
+role is ignored for them: they get `aspa-default-procedure`, and
+`raven explain` says that the group's role did not apply. An `aspa-peers`
+entry for the peer still applies. Until the router's own AS is known from
+its Peer Up (and for a route restored from a snapshot, until the router
+sends it again), a group's role picks the procedure but does not turn on
+the neighbor-AS check.
+
 **Where to see it.** `/api/v1/routes`, `/api/v1/watch` and
 `raven routes --format json` give `peer_groups`, the groups a route's peer
 matched, in order (omitted when none); `raven routes --format wide` has a
@@ -465,12 +476,22 @@ or `validation.*` setting supplied each of `rov`, `aspa` and
 
 **At startup** RAVEN logs how many groups there are and how many set each
 setting (`peer groups configured`), so `rov_enabled=false` in
-`RAVEN started` is not taken for ROV off everywhere. It logs a WARN for a
-group that can never supply anything: one that sets no setting, or whose
-every setting an earlier group already sets for every peer it matches (an
-earlier group with an empty `match`, say). The check compares matches value
-by value, so it warns only when it is sure. RAVEN refuses to start on a
-missing, invalid or repeated name, a malformed `match`, a `match` naming an
+`RAVEN started` is not taken for ROV off everywhere. It logs a WARN, also
+printed by `raven config check`:
+
+- for a group that can never supply anything: one that sets no setting, or
+  whose every setting an earlier group already sets for every peer it
+  matches (an earlier group with an empty `match`, say);
+- for each setting that an earlier group always overrides with another
+  value, as when a wide `neighbor-role: customer` group comes before a
+  transit peer's `neighbor-role: provider` group. Put the specific group
+  first. Overlapping groups that agree get no warning;
+- for a group with an empty `match` that turns `rov` or `aspa` off: it does
+  so for every peer.
+
+The check compares matches value by value, so it warns only when it is
+sure. RAVEN refuses to start on a missing, invalid or repeated name, a
+malformed `match`, an empty list in a `match`, a `match` naming an
 undefined VRF or using `peer-groups`, or an unknown `neighbor-role`.
 
 RAVEN reads `peer-groups` once at startup; restart it to apply changes.

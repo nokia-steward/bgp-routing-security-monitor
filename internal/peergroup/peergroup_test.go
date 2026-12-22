@@ -221,11 +221,11 @@ func TestWarnings(t *testing.T) {
 			{Name: "mobile-no-rov", Match: mobile, ROV: boolp(false)},
 			{Name: "mobile-customers", Match: mobileCE, NeighborRole: "customer"},
 		}, nil},
-		// One setting shadowed, another not: it still supplies something.
+		// One setting shadowed, another not: only the shadowed one is named.
 		{"partly shadowed", []config.PeerGroupConfig{
 			{Name: "all", ROV: boolp(true)},
 			{Name: "mobile", Match: mobile, ROV: boolp(false), ASPA: boolp(false)},
-		}, nil},
+		}, []string{`"mobile": rov: false never applies`}},
 		// The earlier group is narrower: peers outside it get the setting.
 		{"after a narrower group", []config.PeerGroupConfig{
 			{Name: "mobile-ce", Match: mobileCE, ROV: boolp(true)},

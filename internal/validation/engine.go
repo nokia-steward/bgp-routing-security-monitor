@@ -364,13 +364,31 @@ func (e *Engine) traceROV(route *types.Route, p peergroup.Profile, tr *Trace) ty
 // A Loc-RIB route has no neighbor address (RFC 9069), so its procedure
 // comes from the neighbor AS, the first AS of the verified path: an
 // aspa-peers asn entry, then its peer groups' neighbor-role, then
-// aspa-default-procedure. The neighbor-AS check does not apply. For a best path learned over iBGP the first AS is the
+// aspa-default-procedure. The neighbor-AS check does not apply.
+//
+// A peer group's neighbor-role does not apply to an iBGP peer (its AS is
+// the router's own), and does not enable the neighbor-AS check while the
+// router's AS is not known; an aspa-peers entry applies in both cases. For a best path learned over iBGP the first AS is the
 // neighbor of the border router that learned it, not of this router; the
 // procedure is chosen for that AS all the same.
 func (e *Engine) selection(route, v *types.Route, p peergroup.Profile) aspa.Selection {
 	g := aspa.Group{Name: p.NeighborRole.Group, Role: p.NeighborRole.Role}
 	if route.RIBType != types.LocRIB {
-		return e.aspaSelector.Select(g, route.PeerAddr, route.PeerASN)
+		if route.LocalASN != 0 && route.PeerASN == route.LocalASN {
+			// A wide group also matches iBGP peers, which have no neighbor
+			// role: an iBGP peer does not add its AS, so the neighbor-AS
+			// check would fail every route. An aspa-peers entry still applies.
+			g = aspa.Group{}
+		}
+		sel := e.aspaSelector.Select(g, route.PeerAddr, route.PeerASN)
+		if route.LocalASN == 0 && sel.Source == types.ASPASourcePeerGroup {
+			// The router's AS is not known (a route restored from a
+			// snapshot, a Peer Up without a readable OPEN), so an iBGP peer
+			// cannot be told apart: keep the group's procedure, but not the
+			// neighbor-AS check, which would fail every iBGP route.
+			sel.NeighborCheck = false
+		}
+		return sel
 	}
 	var neighbor uint32
 	if len(v.ASPath) > 0 {

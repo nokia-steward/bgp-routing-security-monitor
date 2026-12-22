@@ -489,10 +489,21 @@ func (x *builder) settings() Settings {
 		s.NeighborRole.From = fmt.Sprintf("validation.aspa-peers asn %d", asn)
 	case sel.Source == types.ASPASourcePeerGroup:
 		s.NeighborRole.From = "peer group " + sel.Group
+	case x.groupRoleSkippedForIBGP():
+		s.NeighborRole.From = fmt.Sprintf("validation.aspa-default-procedure: peer group %s's neighbor-role %s does not apply to an iBGP peer",
+			x.tr.Profile.NeighborRole.Group, x.tr.Profile.NeighborRole.Role)
 	default:
 		s.NeighborRole.From = "validation.aspa-default-procedure"
 	}
 	return s
+}
+
+// groupRoleSkippedForIBGP reports whether a peer group set a neighbor-role
+// that validation ignored because the peer is iBGP (see Engine.selection).
+func (x *builder) groupRoleSkippedForIBGP() bool {
+	r := x.route
+	return r.RIBType != types.LocRIB && !r.RIBType.IsAdjRIBOut() && r.LocalASN != 0 && r.PeerASN == r.LocalASN &&
+		x.tr.Profile.NeighborRole.Role != "" && x.tr.Selection.Source == types.ASPASourceDefault
 }
 
 // switchSetting is an on/off setting: from the peer group that set it, or
@@ -529,6 +540,10 @@ func (x *builder) neighborCheck(res types.ASPAResult, at aspa.Trace) NeighborChe
 		return NeighborCheck{Reason: "not applied to Loc-RIB routes: the neighbor AS is the path's first AS"}
 	case at.Selection.Role == "rs":
 		return NeighborCheck{Reason: "not applied: route-server peer (neighbor-role rs)"}
+	case x.groupRoleSkippedForIBGP():
+		return NeighborCheck{Reason: fmt.Sprintf("not applied: iBGP peer; peer group %s's neighbor-role does not apply to iBGP", x.tr.Profile.NeighborRole.Group)}
+	case res.ProcedureSource == types.ASPASourcePeerGroup && x.route.LocalASN == 0:
+		return NeighborCheck{Reason: "not applied: the router's own AS is not known yet, so an iBGP peer cannot be told apart; a peer group's neighbor-role enables the check once it is"}
 	case res.ProcedureSource == types.ASPASourceDefault:
 		return NeighborCheck{Reason: "not configured: only an aspa-peers entry with a neighbor-role other than rs enables it"}
 	}

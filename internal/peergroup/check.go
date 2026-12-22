@@ -3,6 +3,7 @@ package peergroup
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/config"
@@ -52,11 +53,18 @@ func Warnings(cfgs []config.PeerGroupConfig) []string {
 			out = append(out, fmt.Sprintf("peer group %q sets no setting (rov, aspa or neighbor-role): it supplies nothing to the peers it matches", g.Name))
 			continue
 		}
-		var by []string
+		if scopes[i].IsZero() && (g.ROV != nil && !*g.ROV || g.ASPA != nil && !*g.ASPA) {
+			out = append(out, fmt.Sprintf("peer group %q has an empty match and turns rov or aspa off: it applies to every peer", g.Name))
+		}
+		var by, overridden []string
 		for _, s := range set {
 			for j := range i {
 				if slices.Contains(settingsOf(cfgs[j]), s) && covers(scopes[j], scopes[i]) {
 					by = append(by, fmt.Sprintf("%s by %q", s, cfgs[j].Name))
+					if have, want := valueOf(cfgs[j], s), valueOf(g, s); have != want {
+						overridden = append(overridden, fmt.Sprintf("peer group %q: %s: %s never applies: earlier group %q sets %s for every peer it matches",
+							g.Name, s, want, cfgs[j].Name, have))
+					}
 					break
 				}
 			}
@@ -64,9 +72,23 @@ func Warnings(cfgs []config.PeerGroupConfig) []string {
 		if len(by) == len(set) {
 			out = append(out, fmt.Sprintf("peer group %q never supplies a setting: %s, earlier groups that match every peer it matches",
 				g.Name, strings.Join(by, ", ")))
+		} else {
+			out = append(out, overridden...)
 		}
 	}
 	return out
+}
+
+// valueOf is the value g gives setting, one settingsOf lists.
+func valueOf(g config.PeerGroupConfig, setting string) string {
+	switch setting {
+	case "rov":
+		return strconv.FormatBool(*g.ROV)
+	case "aspa":
+		return strconv.FormatBool(*g.ASPA)
+	default:
+		return g.NeighborRole
+	}
 }
 
 // settingsOf lists the settings g sets, by config key.

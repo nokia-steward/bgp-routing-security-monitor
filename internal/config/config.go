@@ -720,6 +720,16 @@ func validatePeerGroups(groups []PeerGroupConfig, vrfs []VRFConfig) error {
 		if len(g.Match.PeerGroups) > 0 {
 			return fmt.Errorf("peer-groups[%d] (%s): match may not use peer-groups", i, g.Name)
 		}
+		// An empty list would drop that condition and widen the group to
+		// every peer: refuse it rather than guess.
+		for _, kv := range []struct {
+			key  string
+			list []string
+		}{{"routers", g.Match.Routers}, {"vrfs", g.Match.VRFs}, {"rds", g.Match.RDs}, {"peers", g.Match.Peers}, {"asns", g.Match.ASNs}} {
+			if kv.list != nil && len(kv.list) == 0 {
+				return fmt.Errorf("peer-groups[%d] (%s): match: %s is empty: give a value or remove the key", i, g.Name, kv.key)
+			}
+		}
 		sc, err := scope.Parse(g.Match)
 		if err != nil {
 			return fmt.Errorf("peer-groups[%d] (%s): match: %w", i, g.Name, err)
