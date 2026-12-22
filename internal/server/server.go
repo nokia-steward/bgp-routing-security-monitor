@@ -275,7 +275,7 @@ func New(cfg *config.Config, log *slog.Logger) (*Server, error) {
 		log.Info("peer groups configured", "groups", n.Groups, "set_rov", n.ROV, "set_aspa", n.ASPA, "set_neighbor_role", n.NeighborRole,
 			"set_private_origin_as", n.PrivateOriginAS, "set_private_origin_mode", n.PrivateOriginMode)
 	}
-	for _, w := range peergroup.Warnings(cfg.PeerGroups) {
+	for _, w := range append(config.Warnings(cfg), peergroup.Warnings(cfg.PeerGroups)...) {
 		log.Warn(w)
 	}
 	metrics.InitVRFs(srv.vrfs.Names())
