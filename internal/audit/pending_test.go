@@ -88,12 +88,12 @@ func TestRecommendationsROVOff(t *testing.T) {
 		return makeRoute("10.0.0.1", "192.0.2.1", 65001, prefix, []uint32{65001}, types.ROVNotEvaluated, types.ASPANotEvaluated)
 	}
 	report := Analyze("192.0.2.1", types.AdjRIBInPre, []*types.Route{off("1.0.0.0/24"), off("2.0.0.0/24")}, nil)
-	for _, bad := range []string{"RTR", "No ROV coverage", "ROV coverage is low", "No ASPA coverage", "ASPA coverage is low", "not validated yet"} {
+	for _, bad := range []string{"RTR", "No ROV coverage", "ROV coverage is low", "No ASPA coverage", "ASPA coverage is low", "not validated yet", "healthy"} {
 		if hasRec(report.Recommendations, bad) {
 			t.Errorf("ROV and ASPA off: recommends %q: %v", bad, report.Recommendations)
 		}
 	}
-	for _, want := range []string{"ROV is off for 2 route(s) by config", "ASPA is off for 2 route(s) by config", "healthy"} {
+	for _, want := range []string{"ROV is off for 2 route(s) by config", "ASPA is off for 2 route(s) by config"} {
 		if !hasRec(report.Recommendations, want) {
 			t.Errorf("ROV and ASPA off: no %q: %v", want, report.Recommendations)
 		}

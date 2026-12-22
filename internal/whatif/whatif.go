@@ -305,8 +305,9 @@ func (s *Simulator) SimulateASPAEnforce(ctx context.Context, opts *Options) (*AS
 	for i := range routes {
 		r := &routes[i]
 
-		switch r.SecurityPosture {
-		case types.PostureOriginOnly, types.PostureUnverified, types.PosturePathOnly:
+		// Coverage is the ASPA state alone: whether ROV ran does not matter.
+		switch r.ASPA.State {
+		case types.ASPAUnknown, types.ASPAUnverifiable, types.ASPANotEvaluated:
 			res.UnverifiableRoutes++
 		}
 

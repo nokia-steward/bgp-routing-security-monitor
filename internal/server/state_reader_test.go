@@ -63,7 +63,10 @@ func TestPeerRouteCountsByPosture(t *testing.T) {
 			}
 		}
 	}
-	if _, ok := got[[3]string{rsPeer.String(), "loc-rib", "secured"}]; ok {
-		t.Error("a RIB other than adj-rib-in-pre reports a posture with no routes")
+	if _, ok := got[[3]string{rsPeer.String(), "loc-rib", "secured"}]; !ok {
+		t.Error("a RIB with routes does not report every posture")
+	}
+	if _, ok := got[[3]string{rsPeer.String(), "adj-rib-out-post", "secured"}]; ok {
+		t.Error("a RIB with no routes reports a posture")
 	}
 }

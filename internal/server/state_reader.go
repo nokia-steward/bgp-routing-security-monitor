@@ -56,11 +56,17 @@ func (s *Server) peerRouteCounts(peers []bmp.Peer) []ravenotel.PeerRouteCount {
 	for _, p := range peers {
 		ref := types.NewPeerRef(p.Router, p.Distinguisher, p.Addr)
 		for _, rib := range types.AllRIBTypes {
+			// Once a RIB has routes, report every posture, 0 included, so a
+			// series drops to 0 instead of disappearing.
+			var inRIB int64
+			for _, posture := range types.Postures() {
+				inRIB += counts[peerPostureKey{ref, rib, posture}]
+			}
+			if inRIB == 0 && rib != types.AdjRIBInPre {
+				continue
+			}
 			for _, posture := range types.Postures() {
 				n := counts[peerPostureKey{ref, rib, posture}]
-				if n == 0 && rib != types.AdjRIBInPre {
-					continue
-				}
 				result = append(result, ravenotel.PeerRouteCount{
 					Router:            p.Router.String(),
 					PeerDistinguisher: api.FormatRD(p.Distinguisher),

@@ -66,8 +66,8 @@ func generateRecommendations(r *RouterAuditReport) []string {
 		))
 	}
 
-	// Only routes that were validated can look healthy.
-	if len(recs) == 0 && r.TotalRoutes > c.pending {
+	// Only routes that ROV or ASPA checked can look healthy.
+	if checked := c.rovCovered + c.rovNotFound + c.aspaCovered + c.aspaUnknown; len(recs) == 0 && checked > 0 {
 		recs = append(recs, "No issues found — routing security posture looks healthy.")
 	}
 
