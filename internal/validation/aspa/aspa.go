@@ -195,7 +195,7 @@ func (a *Annotator) validateProcedure(route *types.Route, proc types.ASPAProcedu
 		}
 		if hop.Authorization == types.HopNotAuthorized && maxUp == n {
 			maxUp = i
-			upFail = &hop
+			upFail = &hops[len(hops)-1]
 		}
 	}
 
