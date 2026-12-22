@@ -487,7 +487,7 @@ operator forgets to withdraw manually.
 ### Approval Webhook
 
 For human-in-the-loop automation, configure an approval webhook. RAVEN
-POSTs the proposed rule and waits for a 200 response before injecting:
+POSTs the proposed rule and waits for the answer before injecting:
 
 ```yaml
 - type: flowspec
@@ -497,9 +497,10 @@ POSTs the proposed rule and waits for a 200 response before injecting:
   ttl: 1h
 ```
 
-The approval endpoint receives the same JSON payload as a regular webhook
-plus a `proposed_rule` field. Return 200 to approve, any other status to
-reject.
+The JSON body has the rule's `key`, `prefix`, `origin_asn`, `peer_addr`,
+`action` and `event_id`. Any 2xx status approves the rule. Any other status,
+an error, or no answer within `approval_timeout` (default `10s`) rejects it.
+Rules in `dry_run` mode are sent for approval too.
 
 !!! warning
     Max rules (`max_rules`) is a hard cap. When the registry is full, new
