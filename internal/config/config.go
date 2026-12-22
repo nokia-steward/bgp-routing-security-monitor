@@ -531,6 +531,7 @@ func Check() CheckResult {
 // no field reads is an error: the backstop for configs that were not read
 // from a YAML file, which unknownKeysInFile cannot locate keys in.
 func decode(errorUnused bool) (*Config, error) {
+	keepDottedKeys()
 	var cfg Config
 	// TODO(PR4): unknown means not in the schema at all. TriggerConfig and
 	// ActionConfig carry every type's fields, so a key that exists but
@@ -580,6 +581,24 @@ func setDefaults() {
 	viper.SetDefault("external.ripestat.cache-ttl", 60*time.Second)
 	viper.SetDefault("external.ripestat.rate-limit-per-min", 10)
 	viper.SetDefault("debug.pprof.listen", "")
+}
+
+// wholeKeyMap is a map viper takes for a plain value, since it only splits
+// the keys of map[string]any at their dots.
+type wholeKeyMap map[string]any
+
+// keepDottedKeys keeps the names in the free-form maps whole, so that
+// service.name stays one resource attribute.
+func keepDottedKeys() {
+	for _, key := range []string{"outputs.otel.headers", "outputs.otel.resource_attributes"} {
+		m, _ := viper.Get(key).(map[string]any)
+		for name := range m {
+			if strings.Contains(name, ".") {
+				viper.Set(key, wholeKeyMap(m))
+				break
+			}
+		}
+	}
 }
 
 func validate(cfg *Config) error {

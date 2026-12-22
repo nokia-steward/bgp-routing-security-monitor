@@ -284,6 +284,9 @@ the entries below.
   the daemon. `--probe-via`, which probes from inside a Docker container,
   works on Windows. CI now builds `windows/amd64` too (build only, no
   tests), so this cannot break again unnoticed.
+- `outputs.otel.resource_attributes` and `outputs.otel.headers` accept names
+  with a dot. `service.name` made `raven serve` fail to start at random, and
+  a header with a dot always did.
 
 ## v0.5.1 (2026-12-11)
 
