@@ -229,6 +229,15 @@ func (r *Route) OriginASN() uint32 {
 	return asn
 }
 
+// ValidatedOriginASN is the AS ROV checked the route as: ROV.ValidatedOrigin
+// when a private origin was replaced, else OriginASN.
+func (r *Route) ValidatedOriginASN() uint32 {
+	if r.ROV.ValidatedOrigin != 0 {
+		return r.ROV.ValidatedOrigin
+	}
+	return r.OriginASN()
+}
+
 // OriginIsNone reports whether the route's origin is RFC 6811's NONE: the
 // AS_PATH's final segment is an AS_SET (any type other than AS_SEQUENCE or
 // a confederation segment). No VRP matches a NONE origin, so such a route

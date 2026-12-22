@@ -586,10 +586,52 @@ func decode(errorUnused bool) (*Config, error) {
 	// checks keys per type with the new rule types.
 	if err := viper.Unmarshal(&cfg, func(dc *mapstructure.DecoderConfig) {
 		dc.ErrorUnused = errorUnused
+		dc.DecodeHook = mapstructure.ComposeDecodeHookFunc(wholeUint32, dc.DecodeHook)
 	}); err != nil {
 		return nil, fmt.Errorf("failed to parse config: %w", err)
 	}
+	if err := explicitZeroPrivateOriginAS(); err != nil {
+		return nil, err
+	}
 	return &cfg, nil
+}
+
+// wholeUint32 refuses a number that a uint32 field (an AS number) cannot
+// hold, because the decoder would otherwise truncate it to another valid
+// one: 1.34464 (asdot) to 1, 4295031796 to 64500.
+func wholeUint32(_, to reflect.Type, data any) (any, error) {
+	if to.Kind() != reflect.Uint32 {
+		return data, nil
+	}
+	v := reflect.ValueOf(data)
+	switch {
+	case v.CanFloat() && v.Float() != float64(uint32(v.Float())),
+		v.CanInt() && v.Int() != int64(uint32(v.Int())),
+		v.CanUint() && v.Uint() != uint64(uint32(v.Uint())):
+		return nil, fmt.Errorf("%v is not a whole number from 0 to 4294967295", data)
+	}
+	return data, nil
+}
+
+// explicitZeroPrivateOriginAS refuses private-origin-as: 0, which decodes
+// the same as no private-origin-as and would otherwise be silently ignored.
+func explicitZeroPrivateOriginAS() error {
+	groups, _ := viper.Get("peer-groups").([]any)
+	for i, g := range groups {
+		m, ok := g.(map[string]any)
+		if !ok {
+			continue
+		}
+		v, ok := m["private-origin-as"]
+		if !ok {
+			continue
+		}
+		if rv := reflect.ValueOf(v); (rv.CanInt() && rv.Int() == 0) || (rv.CanUint() && rv.Uint() == 0) ||
+			(rv.CanFloat() && rv.Float() == 0) || v == "0" {
+			return fmt.Errorf("config validation failed: peer-groups[%d] (%v): private-origin-as 0 must be a public AS number: not private (RFC 6996), 0, 23456, 65535 or 4294967295", i, m["name"])
+		}
+	}
+	return nil
 }
 
 // setDefaults registers the default of every key that has one.

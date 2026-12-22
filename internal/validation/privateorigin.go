@@ -50,6 +50,11 @@ func privateOrigin(route *types.Route, mode string) (as uint32, wholePath, ok bo
 	if len(segs) == 0 {
 		segs = []types.ASSegment{{Type: types.ASSegmentSequence, ASNs: v.ASPath}}
 	}
+	// A router removes leading confederation segments at the confederation
+	// border (RFC 5065 §4.1), so they do not hide a private origin.
+	for len(segs) > 0 && segs[0].Type.IsConfed() {
+		segs = segs[1:]
+	}
 	for i := len(segs) - 1; i >= 0; i-- {
 		seg := segs[i]
 		if seg.Type != types.ASSegmentSequence {
@@ -72,6 +77,11 @@ func privateOrigin(route *types.Route, mode string) (as uint32, wholePath, ok bo
 // private AS the mode replaces. The note says which AS and why.
 func substitution(route *types.Route, p peergroup.Profile) rov.Substitution {
 	if p.PrivateOriginAS.AS == 0 {
+		return rov.Substitution{}
+	}
+	if route.RIBType == types.AdjRIBOutPost && route.LocalASN != 0 && route.PeerASN != route.LocalASN {
+		// An eBGP Adj-RIB-Out post-policy path is the announced one: a
+		// private AS still in it is what the neighbor sees.
 		return rov.Substitution{}
 	}
 	mode, modeFrom := p.PrivateOriginMode.Mode, "the default"

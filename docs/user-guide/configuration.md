@@ -490,6 +490,17 @@ origin AS is private as that origin, chosen by `private-origin-mode`:
 Set the mode to match how your border routers remove private ASes:
 `nearest-public` if they remove every private AS from the path,
 `all-private` if they remove them only when the whole path is private.
+For the path `64496 65001` announced by AS64500, common router options
+give:
+
+| Router option | Announced origin | Mode |
+|---|---|---|
+| Junos `remove-private all`; SR OS `remove-private` | AS64496 | `nearest-public` |
+| Junos `remove-private`; SR OS `remove-private` with `limited`; Cisco `remove-private-as` | AS65001 | `all-private` |
+| Junos `remove-private all replace`; SR OS `remove-private` with `replace` | AS64500 | not covered: these options replace every private AS with yours |
+
+The options and their defaults vary between platforms and releases: check
+what your routers actually announce, for example in their Adj-RIB-Out.
 
 With `private-origin-as: 64500`:
 
@@ -509,15 +520,20 @@ originated), a path ending in an AS_SET (origin NONE, RFC 6811) or in a
 confederation segment (the router's own AS) is validated as it is. The walk
 stops without replacing anything at an AS_SET or confederation segment
 before it finds an AS that is not private. Prepends are skipped with the
-AS. Reserved ASNs (0, 23456, 65535, 4294967295) are not private: the walk
+AS. Leading confederation segments are skipped, since a router removes
+them at the confederation border (RFC 5065). Reserved ASNs (0, 23456, 65535, 4294967295) are not private: the walk
 stops at them. Copies of the router's own AS that some routers put first
 in the AS_PATH (FRR 10.2, on Loc-RIB and eBGP Adj-RIB-In) are not part of
 the path walked. `private-origin-as` must be public: not private, not
 0, 23456, 65535, 4294967295 or 65552-131071; the documentation ASNs
 (RFC 5398) are accepted. The two settings resolve independently: a broad
 group can set the mode and narrower groups the AS. A mode set while no
-group sets `private-origin-as` is logged as a WARN. ASPA verification is
-not changed: it checks the path as received.
+group sets `private-origin-as` is logged as a WARN; `private-origin-as: 0`
+and AS numbers that do not fit in 32 bits (or asdot such as `1.34464`)
+are refused. An eBGP Adj-RIB-Out post-policy route is never substituted:
+its path is the one announced, so a private AS still in it is what the
+neighbor sees. ASPA verification is not changed: it checks the path as
+received.
 
 The route's `rov_reason` says what was done, for example
 `...; validated as AS64496: nearest public AS before private origin AS65001
