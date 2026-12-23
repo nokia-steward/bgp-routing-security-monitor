@@ -1,6 +1,7 @@
 package config
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -244,5 +245,38 @@ func TestUnsetEnvLeavesOptionalSectionsNil(t *testing.T) {
 	}
 	if cfg.BMP.Listen != ":11019" {
 		t.Errorf("BMP.Listen = %q, want the default :11019", cfg.BMP.Listen)
+	}
+}
+
+// Header and attribute names are the user's own, and OpenTelemetry's have
+// dots in them. Loaded many times over: viper splits keys at dots, and what
+// that breaks depends on Go's random map order.
+func TestOTelMapsKeepDottedKeys(t *testing.T) {
+	const body = `
+outputs:
+  otel:
+    endpoint: collector.example:4317
+    headers:
+      x-api-key: secret
+      x.tenant.id: blue
+    resource_attributes:
+      service: edge
+      service.name: raven-lab
+      deployment.environment: production
+      replica: 2
+`
+	headers := map[string]string{"x-api-key": "secret", "x.tenant.id": "blue"}
+	attributes := map[string]string{"service": "edge", "service.name": "raven-lab", "deployment.environment": "production", "replica": "2"}
+	for range 50 {
+		otel := loadYAML(t, body).Outputs.OTel
+		if !maps.Equal(otel.Headers, headers) {
+			t.Fatalf("headers = %v, want %v", otel.Headers, headers)
+		}
+		if !maps.Equal(otel.ResourceAttributes, attributes) {
+			t.Fatalf("resource_attributes = %v, want %v", otel.ResourceAttributes, attributes)
+		}
+		if otel.Endpoint != "collector.example:4317" || otel.Protocol != "grpc" {
+			t.Fatalf("endpoint %q, protocol %q: want the file's endpoint and the default protocol", otel.Endpoint, otel.Protocol)
+		}
 	}
 }
