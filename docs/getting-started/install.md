@@ -4,7 +4,7 @@ RAVEN is a single binary with no runtime dependencies. Pick the method that suit
 
 ## Go Install
 
-If you have Go 1.24+ installed:
+If you have Go 1.25+ installed:
 
 ```bash
 go install github.com/nokia-steward/bgp-routing-security-monitor/cmd/raven@latest

@@ -4,7 +4,7 @@ Thank you for your interest in contributing to RAVEN!
 
 ## Getting Started
 
-- Make sure you have Go 1.22+ installed
+- Make sure you have Go 1.25+ installed
 - Fork the repository and clone it locally
 - Run `go build ./cmd/raven` to verify your setup
 
