@@ -58,6 +58,9 @@ the entries below.
   into it; `raven watch` lines gain `router:` and `vrf:`. Scripts that parse
   the table output by column position need updating; the JSON only gains
   fields.
+- `deploy/prometheus/raven-alerts.yml` no longer filters address and port
+  router labels in the BMP alerts. Upgrade RAVEN before you load the new
+  rules (see Fixed).
 
 ### Added
 - Named VRFs (see the [Named VRFs](docs/user-guide/vrfs.md) guide):
@@ -131,6 +134,7 @@ the entries below.
   annotation that differs is shown. Attribution is exact: the published VRP
   index now carries each VRP's owner mask: about 29 MiB more heap for 1.04M
   VRPs (the index grows from 108 to 137 MiB).
+
 - `raven config check` checks a config file the way `raven serve` loads it,
   without starting the daemon: it prints every unknown key as
   `file:line:column: path: unknown key`, then the first invalid value, and
@@ -197,6 +201,7 @@ the entries below.
   `schema/rtr-impact.v1.json`.
 
 ### Changed
+- Each route takes about 130 bytes less (8%), and a full revalidation is about 15% faster.
 - SIGUSR1 no longer ends `raven rtr monitor` (Go's default). With several
   caches and `--divergence-dir` it lists every compared cache's differences
   (see Added); otherwise, or while the lists of an earlier SIGUSR1 are
@@ -276,6 +281,7 @@ the entries below.
   such as a full `/api/v1/routes` answer stay bounded without the garbage
   collector running constantly. It shows a systemd drop-in, how to check
   the running process's environment, and the Docker flag.
+- Ingest of re-announced routes is about 13% faster.
 
 ### Fixed
 - `raven check stealthy` showed a `secured` or `path-only` route's RIB state
@@ -298,14 +304,19 @@ the entries below.
   posture (`pending` if not validated yet), one series per RIB and
   posture; Adj-RIB-In pre-policy reports every posture, at 0 when it has
   none. Sum over `posture` for a peer's total.
+- A BMP connection that ends before its Initiation message, such as a port
+  scan, no longer leaves a `raven_bmp_session_state` series at 0 until RAVEN
+  restarts.
 - `raven rtr impact`'s `by_peer` merged peers across instances: it was keyed
   by router, peer address and AS, so the same CE address in two VRFs, and
   every VRF's Loc-RIB on a router (all at the zero address), were one entry.
   Each peer instance is now its own entry, with `vrf`,
   `peer_distinguisher` and `peer_type`.
+- The docs describe the body, the answers and the `approval_timeout` of the flowspec approval webhook as they are.
 - A route whose AS_PATH has an AS_SET had ASPA `Unverifiable` with no
   `aspa_reason`. The reason now names the segment, for example
   `not ASPA-verified: AS_PATH segment 2 is an AS_SET {64500 64501}`.
+- The README and the install guide pull the published image.
 - ASPA verified the hop into the monitored router itself on Adj-RIB-In routes
   from FRR 10.2, which puts the router's own AS first in the AS_PATHs it
   reports over BMP, pre- and post-policy. That hop, which the draft never
@@ -318,11 +329,13 @@ the entries below.
   same way: it no longer suggests the monitored router as a provider of
   every neighbor it hears from. New counter
   `raven_bmp_leading_local_as_stripped_total{router}`.
+- The contributing and install guides give the Go version that `go.mod` requires, 1.25.
 - `validation.rov: false` skipped ASPA as well as ROV, so route leaks went
   unseen, and routes were left with ROV `Valid` and no posture. And RTR
   revalidation ran ROV anyway, so after the first RTR update routes had ROV
   states. Now ROV is off everywhere it is derived (ingest, revalidation, the
   API's VRP trace, snapshot restore) and ASPA runs.
+- The CLI reference documents `raven config check` and `raven serve --demo`.
 - `lab/demo-master.sh global-setup` built `raven.global.yaml` from
   `raven.yaml` with a second `external:` section, a duplicate key
   `raven serve` cannot parse, so RAVEN did not restart. It now switches
@@ -330,6 +343,7 @@ the entries below.
   has the section. `setup` and `global-setup` run `raven config check` on
   the config before starting RAVEN, so a stale key fails there with its
   line number.
+- The scaling guide plans memory from a measured deployment: about 2.7KB of live heap per route, not 512 bytes.
 - An `/api/v1/routes` answer that fails after it has started now reaches
   the client as a read error (an unexpected EOF), and `raven routes` exits
   non-zero. The failure can be a route that cannot be encoded, a write
@@ -337,6 +351,7 @@ the entries below.
   ended the answer cleanly with a truncated JSON array, which a client
   could take for the complete list
   ([#93](https://github.com/nokia-steward/bgp-routing-security-monitor/issues/93)).
+- Lists on the documentation site's changelog page, and one in the lab scenarios, are shown as lists again.
 - `lab/demo-master.sh` could not start Routinator 0.16 or later. It passed
   `--enable-aspa`, which Routinator 0.16 replaced with `--disable-aspa` when
   it turned ASPA on by default, and now rejects as an unknown option. The
@@ -352,6 +367,9 @@ the entries below.
   the daemon. `--probe-via`, which probes from inside a Docker container,
   works on Windows. CI now builds `windows/amd64` too (build only, no
   tests), so this cannot break again unnoticed.
+- `outputs.otel.resource_attributes` and `outputs.otel.headers` accept names
+  with a dot. `service.name` made `raven serve` fail to start at random, and
+  a header with a dot always did.
 
 ## v0.5.1 (2026-12-11)
 
@@ -369,6 +387,7 @@ What a v0.4.0 user meets on upgrade. Each item is explained in full in
 the entries below.
 
 Install and build:
+
 - The Go module path is
   `github.com/nokia-steward/bgp-routing-security-monitor` (#63, PR #83).
   Install with
@@ -380,6 +399,7 @@ Install and build:
   `shasum -a 256` on macOS).
 
 Dashboards and alerts:
+
 - `raven_routes_total` and `raven_route_table_size` gain a `rib` label, and a
   query without a `rib` matcher adds RIBs up. Add `rib="adj-rib-in-pre"` for
   the v0.4.0 values (PR #24). The OTel `raven.routes.total` gains the same
@@ -396,6 +416,7 @@ Dashboards and alerts:
   session ends (PRs #24, #65).
 
 Route queries, API and CLI output:
+
 - Route queries without a RIB return the default view, Adj-RIB-In
   pre-policy and Loc-RIB: `/api/v1/routes`, `/api/v1/watch`, `raven routes`
   and `raven watch`. Status totals count the default view, `raven audit`
@@ -430,6 +451,7 @@ Route queries, API and CLI output:
   `secured`; `validation.aspa: false` is honored (PR #24).
 
 Event rules and webhooks:
+
 - RTR-driven posture changes reach the event engine: webhook, FlowSpec and
   log rules fire when an RTR update changes a route, not only on BMP.
   The RTR bulk guard, `events.rtr-bulk-threshold`, default 100, holds back
@@ -440,6 +462,7 @@ Event rules and webhooks:
   pre-policy and Loc-RIB can fire one action per RIB (PR #24).
 
 `raven rtr monitor` NDJSON and anomalies:
+
 - `interval_since_ns` is no longer an anomaly `trigger`, `z_scores` or `raw`
   key; the detector scores `serial_change_interval_ns`, the time between
   serial changes. Alerts on `interval_since_ns`, alone or in a correlated
@@ -466,6 +489,7 @@ Event rules and webhooks:
   (#80, PR #84).
 
 RTR and process behavior:
+
 - An End of Data Refresh Interval of 0 is clamped to 1 s, not replaced by
   3600 s: such a cache is polled every second (PR #46).
 - SIGHUP shuts `raven serve` and `raven rtr monitor` down cleanly, as
@@ -520,6 +544,7 @@ RTR and process behavior:
   anycast-node stall on `rtr.rpki.cloudflare.com:8282` (12 to 13 November
   2026: 1,033,733 VRPs unchanged for 39 hours across 40 hourly syncs), now
   the fixture `internal/telemetry/testdata/anycast-node-stall-2026-11-12.ndjson`.
+
 - `vrp_added`, `vrp_removed`, `aspa_added` and `aspa_removed` on every
   `raven rtr monitor` `sync` record, 0 included: the records (for ASPA,
   customer ASes) the cache came to hold, or stopped holding, in the sync,
@@ -706,6 +731,7 @@ RTR and process behavior:
   **Upgrading:** a script that runs `raven watch` and waits for it to exit
   when the daemon goes away must add `--once`. A script that reads the
   banner from stdout must read it from stderr.
+
 - The anomaly detector in `raven rtr monitor` scores the time between
   serial changes, as the new statistic `serial_change_interval_ns`, in
   place of the time between polls, `interval_since_ns` (#75). How soon the
@@ -736,6 +762,7 @@ RTR and process behavior:
   `interval_since_ns` within a correlated `trigger` such as
   `interval_since_ns+sync_duration_ns`, stop firing. Match
   `serial_change_interval_ns` instead.
+
 - The Go module path is now
   `github.com/nokia-steward/bgp-routing-security-monitor`, matching the
   repository's new home (#63). Releases from this one on declare the new
@@ -748,6 +775,7 @@ RTR and process behavior:
 
   Code that imports RAVEN packages must update its import paths to
   `github.com/nokia-steward/bgp-routing-security-monitor/...`.
+
 - The anomaly detector's `vrp_announced`, `vrp_withdrawn`, `aspa_announced`
   and `aspa_withdrawn` statistics take the sync's net change (`vrp_added`,
   `vrp_removed`, `aspa_added`, `aspa_removed`) instead of the PDU counts. A

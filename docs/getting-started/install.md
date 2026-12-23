@@ -4,7 +4,7 @@ RAVEN is a single binary with no runtime dependencies. Pick the method that suit
 
 ## Go Install
 
-If you have Go 1.24+ installed:
+If you have Go 1.25+ installed:
 
 ```bash
 go install github.com/nokia-steward/bgp-routing-security-monitor/cmd/raven@latest
@@ -72,8 +72,8 @@ Image tags are the release version without the leading `v`. `latest` is the
 newest release:
 
 ```bash
-docker pull ghcr.io/nokia-steward/bgp-routing-security-monitor:0.5.0
-docker tag ghcr.io/nokia-steward/bgp-routing-security-monitor:0.5.0 raven
+docker pull ghcr.io/nokia-steward/bgp-routing-security-monitor:0.5.1
+docker tag ghcr.io/nokia-steward/bgp-routing-security-monitor:0.5.1 raven
 ```
 
 The `docker tag` line names the image `raven`, so the commands below work

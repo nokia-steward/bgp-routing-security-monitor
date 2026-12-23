@@ -463,20 +463,18 @@ func (l *Listener) handleSession(ctx context.Context, sess, old *bmpSession) {
 		l.peersGen++
 		l.peerMu.Unlock()
 
-		// Clean up router state, unless a newer session owns it now.
+		// Clean up router state, unless another session owns it or no
+		// Initiation named the router: a series for its address and port
+		// would never clear.
 		l.routerMu.Lock()
 		r, ok := l.routers[sess.router]
-		if ok && r.session != sess.id {
+		if !ok || r.session != sess.id {
 			l.routerMu.Unlock()
 			return
 		}
 		delete(l.routers, sess.router)
 		l.routerMu.Unlock()
-		sysName := r.sysName
-		if sysName == "" {
-			sysName = remoteAddr
-		}
-		metrics.BMPSessionState.WithLabelValues(sysName).Set(0)
+		metrics.BMPSessionState.WithLabelValues(r.sysName).Set(0)
 	}()
 
 	for {

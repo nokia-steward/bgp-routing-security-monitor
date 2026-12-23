@@ -869,6 +869,7 @@ event then names every cache and the last serial.
 | `max_rules` | `100` | Maximum concurrently active rules |
 | `reaper_interval` | `30s` | How often to check for and expire TTL'd rules |
 | `approval_webhook` | — | URL to POST proposed rules to before injecting |
+| `approval_timeout` | `10s` | Time to wait for its answer before the rule is rejected |
 
 !!! tip
     Always start with `dry_run: true`. Use `raven flowspec list` to review
