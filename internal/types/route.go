@@ -724,7 +724,6 @@ type ASPAHop struct {
 	CustomerASN   uint32
 	ProviderASN   uint32
 	Authorization HopAuth
-	Reason        string // human-readable (e.g., "AS_SET segment skipped")
 }
 
 type ASPAResult struct {
