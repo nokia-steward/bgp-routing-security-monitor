@@ -232,6 +232,7 @@ the entries below.
   such as a full `/api/v1/routes` answer stay bounded without the garbage
   collector running constantly. It shows a systemd drop-in, how to check
   the running process's environment, and the Docker flag.
+- Ingest of re-announced routes is about 13% faster.
 
 ### Fixed
 - A BMP connection that ends before its Initiation message, such as a port
