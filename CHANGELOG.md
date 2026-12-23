@@ -266,6 +266,7 @@ the entries below.
   has the section. `setup` and `global-setup` run `raven config check` on
   the config before starting RAVEN, so a stale key fails there with its
   line number.
+- The scaling guide plans memory from a measured deployment: about 2.7KB of live heap per route, not 512 bytes.
 - An `/api/v1/routes` answer that fails after it has started now reaches
   the client as a read error (an unexpected EOF), and `raven routes` exits
   non-zero. The failure can be a route that cannot be encoded, a write
