@@ -236,6 +236,7 @@ the entries below.
   every VRF's Loc-RIB on a router (all at the zero address), were one entry.
   Each peer instance is now its own entry, with `vrf`,
   `peer_distinguisher` and `peer_type`.
+- The docs describe the body, the answers and the `approval_timeout` of the flowspec approval webhook as they are.
 - A route whose AS_PATH has an AS_SET had ASPA `Unverifiable` with no
   `aspa_reason`. The reason now names the segment, for example
   `not ASPA-verified: AS_PATH segment 2 is an AS_SET {64500 64501}`.
