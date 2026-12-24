@@ -157,7 +157,8 @@ counted in `raven_aspa_validations_total`, because no verification ran.
 With `validation.rov: false`, RAVEN never runs ROV, on ingest, on
 revalidation after an RTR update or for the API's VRP trace: every route's
 ROV state is `NotEvaluated` with the reason `ROV disabled`. ASPA still runs.
-For posture, `NotEvaluated` counts as `NotFound`, so a route leak is still
+Posture is `not-evaluated`, except for a route leak (ASPA `Invalid`), for
+which ROV `NotEvaluated` counts as `NotFound`, so it is still
 `path-suspect`.
 
 ### Adj-RIB-Out routes

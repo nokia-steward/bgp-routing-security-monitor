@@ -2,20 +2,27 @@ package audit
 
 import "fmt"
 
-// generateRecommendations applies 7 condition rules to produce actionable advice.
+// generateRecommendations applies 7 condition rules to produce actionable
+// advice, then adds informational lines for routes ROV or ASPA did not check.
+//
+// The coverage rules (1, 2, 4, 5) look only at routes ROV or ASPA checked
+// (r.checks): a route with ROV or ASPA switched off by config, or one not
+// validated yet (pending, e.g. before the first RTR sync), says nothing
+// about RTR, so it never makes RAVEN recommend a cache.
 func generateRecommendations(r *RouterAuditReport) []string {
 	var recs []string
+	c := r.checks
 
-	// Rule 1: No ROV coverage at all.
-	if r.TotalRoutes > 0 && r.ROVCoverage == 0 {
+	// Rule 1: ROV checked routes and covered none of them.
+	if c.rovNotFound > 0 && c.rovCovered == 0 {
 		recs = append(recs, "No ROV coverage detected — connect to an RPKI validator cache (RTR) to enable Route Origin Validation.")
 	}
 
-	// Rule 2: ROV coverage exists but is below 50%.
-	if r.ROVCoverage > 0 && r.ROVCoverage < 0.5 {
+	// Rule 2: ROV covers some of the routes it checked, but below 50%.
+	if checked := c.rovCovered + c.rovNotFound; c.rovCovered > 0 && float64(c.rovCovered) < 0.5*float64(checked) {
 		recs = append(recs, fmt.Sprintf(
-			"ROV coverage is low (%.0f%%) — consider adding more RPKI validator caches to improve coverage.",
-			r.ROVCoverage*100,
+			"ROV coverage is low (%.0f%% of the routes ROV checked) — consider adding more RPKI validator caches to improve coverage.",
+			100*float64(c.rovCovered)/float64(checked),
 		))
 	}
 
@@ -27,16 +34,16 @@ func generateRecommendations(r *RouterAuditReport) []string {
 		))
 	}
 
-	// Rule 4: No ASPA coverage at all.
-	if r.TotalRoutes > 0 && r.ASPACoverage == 0 {
+	// Rule 4: ASPA checked routes and found records for none of them.
+	if c.aspaUnknown > 0 && c.aspaCovered == 0 {
 		recs = append(recs, "No ASPA coverage detected — enable an RTR v2 cache to start AS Path Validation.")
 	}
 
-	// Rule 5: ASPA coverage exists but is below 30%.
-	if r.ASPACoverage > 0 && r.ASPACoverage < 0.3 {
+	// Rule 5: ASPA covers some of the routes it checked, but below 30%.
+	if checked := c.aspaCovered + c.aspaUnknown; c.aspaCovered > 0 && float64(c.aspaCovered) < 0.3*float64(checked) {
 		recs = append(recs, fmt.Sprintf(
-			"ASPA coverage is low (%.0f%%) — encourage BGP neighbors to publish ASPA records to improve path validation.",
-			r.ASPACoverage*100,
+			"ASPA coverage is low (%.0f%% of the routes ASPA checked) — encourage BGP neighbors to publish ASPA records to improve path validation.",
+			100*float64(c.aspaCovered)/float64(checked),
 		))
 	}
 
@@ -59,8 +66,27 @@ func generateRecommendations(r *RouterAuditReport) []string {
 		))
 	}
 
-	if len(recs) == 0 && r.TotalRoutes > 0 {
+	// Only routes that ROV or ASPA checked can look healthy.
+	if checked := c.rovCovered + c.rovNotFound + c.aspaCovered + c.aspaUnknown; len(recs) == 0 && checked > 0 {
 		recs = append(recs, "No issues found — routing security posture looks healthy.")
+	}
+
+	// Informational: routes ROV or ASPA did not check, which the coverage
+	// rules leave out.
+	if c.rovOff > 0 {
+		recs = append(recs, fmt.Sprintf(
+			"ROV is off for %d route(s) by config (validation.rov: false): they are not-evaluated, not uncovered, and not counted in ROV coverage.",
+			c.rovOff))
+	}
+	if c.aspaOff > 0 {
+		recs = append(recs, fmt.Sprintf(
+			"ASPA is off for %d route(s) by config (validation.aspa: false): they are not counted in ASPA coverage.",
+			c.aspaOff))
+	}
+	if c.pending > 0 {
+		recs = append(recs, fmt.Sprintf(
+			"%d route(s) not validated yet (pending, e.g. before the first RTR sync): run the audit again once they are.",
+			c.pending))
 	}
 
 	return recs

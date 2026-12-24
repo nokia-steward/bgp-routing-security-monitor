@@ -265,7 +265,7 @@ func (f *routeFilter) match(r *types.Route) bool {
 	}
 	return (!f.prefix.IsValid() || f.pmatch.matches(f.prefix, r.Prefix)) &&
 		(f.origin == 0 || r.OriginASN() == f.origin) &&
-		(f.posture == "" || r.SecurityPosture == f.posture) &&
+		(f.posture == "" || types.PostureOf(r) == f.posture) &&
 		(f.afi == 0 || routeAFI(r.Prefix) == f.afi) &&
 		ribs.Has(r.RIBType) &&
 		(!f.scoped || f.scope.Matches(f.env.subject(r, f.needName, f.needVRF)))

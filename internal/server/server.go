@@ -1053,17 +1053,14 @@ type routeCountKey struct {
 }
 
 // routeCounts counts the table's routes by RIB, posture, address family and
-// VRF label, in one pass that copies no route. A route without a posture
-// counts as unverified.
+// VRF label, in one pass that copies no route. A route not validated yet
+// counts as pending (types.PostureOf).
 func (s *Server) routeCounts() map[routeCountKey]int64 {
 	counts := make(map[routeCountKey]int64)
 	sc := s.table.NewScan()
 	for batch := sc.Next(4096); len(batch) > 0; batch = sc.Next(4096) {
 		for _, r := range batch {
-			posture := string(r.SecurityPosture)
-			if posture == "" {
-				posture = string(types.PostureUnverified)
-			}
+			posture := string(types.PostureOf(r))
 			afi := "ipv4"
 			if r.Prefix.Addr().Is6() {
 				afi = "ipv6"

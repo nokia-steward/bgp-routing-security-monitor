@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
 )
 
 // Verdicts for the stealthy-hijack check.
@@ -278,16 +280,34 @@ func pickBestRoute(routes []stealthyRoute) stealthyRoute {
 	return routes[0]
 }
 
+// RIB states of the route a stealthy check probes. They are shown on the
+// "RIB state" line and in rib_state; the verdict and the exit code do not
+// depend on them.
+const (
+	ribClean      = "CLEAN"
+	ribSuspicious = "SUSPICIOUS"
+	// ribUnchecked: RPKI did not check the route (ROV switched off, or not
+	// validated yet), so it is neither clean nor suspicious.
+	ribUnchecked = "UNCHECKED"
+)
+
+// classifyRIB gives the RIB state of the route a stealthy check probes,
+// from its posture: every posture (types.Postures) has a state.
 func classifyRIB(r stealthyRoute) (state, reason string) {
-	switch strings.ToLower(r.Posture) {
-	case "origin-only", "origin-valid", "valid", "unverified", "":
-		return "CLEAN", "ROV " + r.ROV + ", no path violations"
-	case "origin-invalid":
-		return "SUSPICIOUS", "ROV Invalid — origin AS does not match ROA"
-	case "path-suspect":
-		return "SUSPICIOUS", "ASPA Invalid — unauthorized provider in AS_PATH"
+	switch types.SecurityPosture(strings.ToLower(r.Posture)) {
+	case types.PostureSecured, types.PostureOriginOnly, types.PosturePathOnly, types.PostureUnverified,
+		"origin-valid", "valid": // posture names of older daemons
+		return ribClean, "ROV " + r.ROV + ", no path violations"
+	case types.PostureNotEvaluated:
+		return ribUnchecked, "ROV not evaluated for this route, no path violations"
+	case types.PosturePending, "": // "": a daemon from before pending
+		return ribUnchecked, "route not validated yet"
+	case types.PostureOriginInvalid:
+		return ribSuspicious, "ROV Invalid — origin AS does not match ROA"
+	case types.PosturePathSuspect:
+		return ribSuspicious, "ASPA Invalid — unauthorized provider in AS_PATH"
 	default:
-		return "SUSPICIOUS", "posture=" + r.Posture
+		return ribSuspicious, "posture=" + r.Posture
 	}
 }
 

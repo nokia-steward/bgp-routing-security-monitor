@@ -16,7 +16,7 @@ import (
 func TestStatusRouteTableOrder(t *testing.T) {
 	byPosture := map[string]uint64{
 		"origin-invalid": 1, "path-suspect": 2, "unverified": 3, "origin-only": 4, "path-only": 5, "secured": 6,
-		"some-new-posture": 7,
+		"some-new-posture": 7, "pending": 8, "not-evaluated": 9,
 	}
 	byRIB := map[string]uint64{"loc-rib": 10, "adj-rib-out-pre": 1, "adj-rib-in-pre": 11, "adj-rib-in-post": 3}
 	var want string
@@ -35,7 +35,9 @@ func TestStatusRouteTableOrder(t *testing.T) {
 			order = append(order, f[0])
 		}
 	}
-	wantOrder := []string{"secured", "path-only", "origin-only", "unverified", "path-suspect", "origin-invalid", "some-new-posture",
+	// The canonical order (types.Postures), then any posture this CLI
+	// does not know.
+	wantOrder := []string{"secured", "origin-only", "path-only", "unverified", "not-evaluated", "pending", "path-suspect", "origin-invalid", "some-new-posture",
 		"adj-rib-in-pre", "adj-rib-in-post", "loc-rib", "adj-rib-out-pre"}
 	if strings.Join(order, " ") != strings.Join(wantOrder, " ") {
 		t.Errorf("order %v, want %v", order, wantOrder)

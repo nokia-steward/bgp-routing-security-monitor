@@ -1,6 +1,10 @@
 package audit
 
-import "time"
+import (
+	"time"
+
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
+)
 
 // RouterAuditReport is the top-level result of a security posture audit for one router.
 type RouterAuditReport struct {
@@ -15,6 +19,45 @@ type RouterAuditReport struct {
 	Peers           []PeerAuditReport `json:"peers"`
 	TopOffenders    []OffenderEntry   `json:"top_offenders"`
 	Recommendations []string          `json:"recommendations"`
+
+	// checks counts what ROV and ASPA found, for the recommendations.
+	checks checkCounts
+}
+
+// checkCounts counts a report's routes by what validation did with them.
+// A pending route (not validated yet) is counted in pending only.
+type checkCounts struct {
+	pending int // not validated yet
+	// rovCovered (Valid or Invalid) and rovNotFound: ROV checked the route.
+	// rovOff: validated with ROV switched off (ROV NotEvaluated).
+	rovCovered, rovNotFound, rovOff int
+	// aspaCovered (any result but Unknown) and aspaUnknown: ASPA checked
+	// the route. aspaOff: validated with ASPA switched off.
+	aspaCovered, aspaUnknown, aspaOff int
+}
+
+// add counts r.
+func (c *checkCounts) add(r *types.Route) {
+	if r.SecurityPosture == "" {
+		c.pending++
+		return
+	}
+	switch r.ROV.State {
+	case types.ROVValid, types.ROVInvalid:
+		c.rovCovered++
+	case types.ROVNotFound:
+		c.rovNotFound++
+	default:
+		c.rovOff++
+	}
+	switch r.ASPA.State {
+	case types.ASPAUnknown:
+		c.aspaUnknown++
+	case types.ASPANotEvaluated:
+		c.aspaOff++
+	default:
+		c.aspaCovered++
+	}
 }
 
 // PeerAuditReport summarises a single BGP peer's contribution to the router's

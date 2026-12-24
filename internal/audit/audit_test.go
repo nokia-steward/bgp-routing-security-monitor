@@ -161,6 +161,7 @@ func TestRecommendations(t *testing.T) {
 			ROVCoverage:    1.0,
 			ASPACoverage:   1.0,
 			PostureSummary: map[string]int{"secured": 10},
+			checks:         checkCounts{rovCovered: 10, aspaCovered: 10},
 		}
 		recs := generateRecommendations(report)
 		if len(recs) != 1 || !strings.Contains(recs[0], "healthy") {
@@ -173,6 +174,7 @@ func TestRecommendations(t *testing.T) {
 			TotalRoutes:    5,
 			ROVCoverage:    0,
 			PostureSummary: map[string]int{"unverified": 5},
+			checks:         checkCounts{rovNotFound: 5, aspaUnknown: 5},
 		}
 		recs := generateRecommendations(report)
 		found := false

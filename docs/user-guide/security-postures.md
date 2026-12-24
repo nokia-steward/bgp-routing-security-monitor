@@ -14,6 +14,15 @@ per route. This page explains what each posture means and what to do about it.
 | NotFound | Unknown | **unverified** | No RPKI coverage at all |
 | NotFound | Invalid | **path-suspect** | No origin coverage and path violates ASPA |
 | Invalid | Any | **origin-invalid** | Origin fails ROV |
+| NotEvaluated | Invalid | **path-suspect** | ROV switched off, path violates ASPA |
+| NotEvaluated | Any other | **not-evaluated** | ROV switched off (`validation.rov: false`) |
+| — | — | **pending** | Route not validated yet |
+
+An ASPA state of `NotEvaluated` (ASPA switched off) counts as Unknown.
+
+From best to worst, the postures are: secured, origin-only, path-only,
+unverified, not-evaluated, pending, path-suspect, origin-invalid. `raven
+status` and `raven audit` list them in that order.
 
 ## Posture Details
 
@@ -108,6 +117,34 @@ deploying ROV would mean for your network.
 
 **How common today:** This will be the largest bucket in most production
 networks.
+
+---
+
+### not-evaluated
+
+ROV was not run for the route, because it is switched off
+(`validation.rov: false`), and ASPA found no leak. This is a choice in the
+config, not a gap in RPKI coverage, so it is counted apart from unverified.
+A route that leaks still shows as path-suspect. See the ROV state
+`NotEvaluated` in [Configuration](configuration.md).
+
+**What to do:** Nothing, if the routes are meant to go unchecked. If not,
+set `validation.rov: true`.
+
+---
+
+### pending
+
+The route has not been validated yet: for example a route just received,
+or one counted before the first RTR sync. It is not a validation result:
+not-evaluated is a config choice (ROV switched off), and unverified means
+RPKI was checked and covers nothing. A route is pending only briefly; RAVEN
+never stores pending on a route, it is how a route with no posture yet is
+shown and counted (`/api/v1/routes`, `raven routes --posture pending`,
+`raven status`, `raven audit`, `raven_routes_total`).
+
+**What to do:** Nothing. If routes stay pending, check that `raven serve`
+is ingesting and validating (`raven status`, the server log).
 
 ---
 

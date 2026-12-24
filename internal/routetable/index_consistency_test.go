@@ -80,9 +80,11 @@ func checkIndexes(t *testing.T, tbl *Table, origins []uint32, postures []types.S
 	for _, r := range tbl.All() {
 		byPrefix[r.Prefix] = append(byPrefix[r.Prefix], r)
 		byOrigin[r.OriginASN()] = append(byOrigin[r.OriginASN()], r)
-		if types.DefaultView.Has(r.RIBType) && r.SecurityPosture != "" {
-			byPosture[r.SecurityPosture] = append(byPosture[r.SecurityPosture], r)
-			counts[r.SecurityPosture]++
+		// The posture index lists a route not validated yet as pending.
+		if types.DefaultView.Has(r.RIBType) {
+			p := types.PostureOf(r)
+			byPosture[p] = append(byPosture[p], r)
+			counts[p]++
 		}
 	}
 	same := func(index string, got, want []*types.Route) {
@@ -101,9 +103,10 @@ func checkIndexes(t *testing.T, tbl *Table, origins []uint32, postures []types.S
 		}
 	}
 	for _, p := range postures {
-		if p != "" {
-			same("posture "+string(p), tbl.GetByPosture(p), byPosture[p])
+		if p == "" {
+			p = types.PosturePending
 		}
+		same("posture "+string(p), tbl.GetByPosture(p), byPosture[p])
 	}
 	if got := tbl.CountByPosture(); !maps.Equal(got, counts) {
 		t.Errorf("CountByPosture = %v, scan %v", got, counts)
