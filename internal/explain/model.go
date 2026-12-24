@@ -67,12 +67,19 @@ type Settings struct {
 	// provider, customer, peer, rs or rs-client, or "" when none did
 	// (aspa-default-procedure chose it).
 	NeighborRole Setting `json:"neighbor_role"`
+	// PrivateOriginAS is the AS a whole-private path is validated as
+	// ("" and "not set" when no group sets it); PrivateOriginMode is
+	// nearest-public or all-private (nearest-public "by default" when no
+	// group sets it).
+	PrivateOriginAS   Setting `json:"private_origin_as"`
+	PrivateOriginMode Setting `json:"private_origin_mode"`
 }
 
 // Setting is one setting's value and where it came from: "peer group
 // <name>", "validation.rov", "validation.aspa", "validation.aspa-peers
 // address <addr>", "validation.aspa-peers asn <n>",
-// "validation.aspa-default-procedure", or "not applicable: Adj-RIB-Out".
+// "validation.aspa-default-procedure", "not applicable: Adj-RIB-Out",
+// "not set" or "default".
 type Setting struct {
 	Value string `json:"value"`
 	From  string `json:"from"`
@@ -193,9 +200,15 @@ type StoredAnnotation struct {
 type ROVDetail struct {
 	OriginASN uint32 `json:"origin_asn"`
 	// OriginSource is where the origin came from: as_path, none_as_set,
-	// local_as, local_confed_id, confed_id or confed_member.
+	// local_as, local_confed_id, confed_id, confed_member, or substituted
+	// (a private origin from the path, validated as ValidatedOriginASN per
+	// the peer groups' private-origin-as and private-origin-mode).
 	OriginSource string `json:"origin_source"`
-	PrefixLength int    `json:"prefix_length"`
+	// ValidatedOriginASN is the AS VRPs were matched against when the
+	// origin was substituted; omitted otherwise. The check's reason says
+	// why.
+	ValidatedOriginASN uint32 `json:"validated_origin_asn,omitempty"`
+	PrefixLength       int    `json:"prefix_length"`
 	// Covering lists the covering VRPs, shortest prefix first, at most 64;
 	// CoveringCount is the full number.
 	Covering      []VRPOutcome `json:"covering_vrps"`

@@ -594,6 +594,7 @@ above, from `raven routes --rib loc-rib --format json`:
 | `rov` | `Valid`, `Invalid` or `NotFound`; `NotEvaluated` with ROV switched off for the peer, by `validation.rov: false` or a peer group's `rov: false` (`rov_reason` `ROV disabled`) |
 | `rov_reason` | Why ROV reached its result, naming the VRP that decided it (see [ROV reasons](#rov-reasons)) |
 | `rov_reason_code` | The reason as a code: `valid`, `not_found`, `invalid_length`, `invalid_origin`, `invalid_as0` or `invalid_as_set`. Omitted for a route restored from a snapshot that RAVEN has not revalidated yet |
+| `validated_origin` | The AS ROV validated the route as when that is not `origin_asn`: a private origin replaced per the peer's `private-origin-as` and `private-origin-mode` (see [Private origins](configuration.md#private-origins)); `rov_reason` says why. Omitted otherwise |
 | `rov_vrps` | The VRPs covering the route, split as Routinator's validity API splits them: `matched` (the route's origin AS, maxLength at least its prefix length), `unmatched_as` (another AS, AS0 included) and `unmatched_length` (the route's origin AS, maxLength shorter than its prefix). Each entry is `{prefix, asn, max_length}`. Each list shows at most 16 VRPs; a longer one has its full length in `matched_count`, `unmatched_as_count` or `unmatched_length_count`, which are omitted otherwise |
 | `rov_deciding_vrp` | `{prefix, asn, max_length}`: the VRP `rov_reason` names, the `VRP` column of `--format wide`. Omitted for `not_found` |
 | `aspa` | `Valid`, `Invalid`, `Unknown` or `Unverifiable`; `NotEvaluated` with ASPA switched off for the peer, by `validation.aspa: false` or a peer group's `aspa: false` (`aspa_reason` `ASPA disabled`) |
@@ -673,11 +674,19 @@ the section names them and where each setting came from:
     rov off from peer group mobile-no-rov   aspa on from validation.aspa   neighbor-role customer from peer group mobile-customers
 ```
 
+With `private-origin-as` set, a third line gives it and
+`private-origin-mode`, and a route whose private origin was replaced shows
+`validated   as AS64500` under its origin in the ROV section, with the
+reason in the ROV line (see [Private origins](configuration.md#private-origins)).
+
 `--format json` has the same in `settings`, for every route:
-`peer_groups`, and `rov`, `aspa` and `neighbor_role`, each a `value` and
-where it came `from` (`peer group <name>`, `validation.rov`,
-`validation.aspa`, `validation.aspa-peers address <addr>`,
-`validation.aspa-peers asn <n>`, `validation.aspa-default-procedure`). RAVEN validates each route again against the current RPKI data. If the
+`peer_groups`, and `rov`, `aspa`, `neighbor_role`, `private_origin_as`
+and `private_origin_mode`, each a `value` and where it came `from`
+(`peer group <name>`, `validation.rov`, `validation.aspa`,
+`validation.aspa-peers address <addr>`, `validation.aspa-peers asn <n>`,
+`validation.aspa-default-procedure`, `not set`, `default`). The rov
+check's detail has `origin_source: substituted` and
+`validated_origin_asn` for a replaced origin. RAVEN validates each route again against the current RPKI data. If the
 stored annotation differs, because revalidation after an RTR update has not
 reached the route yet, the section says so and shows the stored states. A
 prefix with no route exits 1.

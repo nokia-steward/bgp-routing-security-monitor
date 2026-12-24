@@ -266,3 +266,55 @@ func TestCount(t *testing.T) {
 		t.Errorf("Count = %+v", c)
 	}
 }
+
+// private-origin-as and private-origin-mode resolve each from the first
+// matching group that sets it, independently.
+func TestPrivateOriginResolution(t *testing.T) {
+	m := newMatcher(t, []config.PeerGroupConfig{
+		{Name: "dia", Match: scope.Config{Peers: []string{"10.20.0.0/16"}}, PrivateOriginAS: 3215},
+		{Name: "all", PrivateOriginMode: "all-private", PrivateOriginAS: 64500},
+	}, nil)
+	p := m.ForPeer(types.NewPeerRef(upe1, 0, ce), 65001)
+	if p.PrivateOriginAS != (ASN{AS: 3215, Group: "dia"}) || p.PrivateOriginMode != (Mode{Mode: "all-private", Group: "all"}) {
+		t.Errorf("CE in dia: %+v / %+v", p.PrivateOriginAS, p.PrivateOriginMode)
+	}
+	q := m.ForPeer(types.NewPeerRef(upe1, 0, netip.MustParseAddr("192.0.2.1")), 65001)
+	if q.PrivateOriginAS != (ASN{AS: 64500, Group: "all"}) {
+		t.Errorf("other peer: %+v", q.PrivateOriginAS)
+	}
+
+	// Two matching groups set each setting: the first that does wins.
+	m = newMatcher(t, []config.PeerGroupConfig{
+		{Name: "narrow", Match: scope.Config{Peers: []string{"10.20.0.0/16"}}, PrivateOriginMode: "nearest-public"},
+		{Name: "wide-as", PrivateOriginAS: 3215},
+		{Name: "wide", PrivateOriginMode: "all-private", PrivateOriginAS: 64500},
+	}, nil)
+	p = m.ForPeer(types.NewPeerRef(upe1, 0, ce), 65001)
+	if p.PrivateOriginMode != (Mode{Mode: "nearest-public", Group: "narrow"}) || p.PrivateOriginAS != (ASN{AS: 3215, Group: "wide-as"}) {
+		t.Errorf("first setter wins: %+v / %+v", p.PrivateOriginMode, p.PrivateOriginAS)
+	}
+}
+
+// A private-origin-mode with no private-origin-as in any group warns; with
+// one somewhere, it does not (whether their matches overlap is not judged).
+func TestWarningsPrivateOriginMode(t *testing.T) {
+	got := Warnings([]config.PeerGroupConfig{{Name: "edge", PrivateOriginMode: "all-private"}})
+	if len(got) != 1 || !strings.Contains(got[0], `"edge" sets private-origin-mode, but no peer group sets private-origin-as`) {
+		t.Errorf("mode alone: %q", got)
+	}
+	got = Warnings([]config.PeerGroupConfig{
+		{Name: "edge", PrivateOriginMode: "all-private"},
+		{Name: "dia", Match: scope.Config{Peers: []string{"10.20.0.0/16"}}, PrivateOriginAS: 3215},
+	})
+	if len(got) != 0 {
+		t.Errorf("mode and an AS: %q", got)
+	}
+	// The new settings count as settings for shadowing.
+	got = Warnings([]config.PeerGroupConfig{
+		{Name: "all", PrivateOriginAS: 3215},
+		{Name: "dia", Match: scope.Config{Peers: []string{"10.20.0.0/16"}}, PrivateOriginAS: 64500},
+	})
+	if len(got) != 1 || !strings.Contains(got[0], `"dia" never supplies a setting: private-origin-as by "all"`) {
+		t.Errorf("shadowed private-origin-as: %q", got)
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/viper"
 
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/scope"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
 )
 
 // Config is the top-level RAVEN configuration, mapping 1:1 to raven.yaml.
@@ -55,7 +56,24 @@ type PeerGroupConfig struct {
 	// NeighborRole is the neighbor's relationship to the monitored router,
 	// as in aspa-peers: it picks the ASPA procedure. Empty leaves it unset.
 	NeighborRole string `mapstructure:"neighbor-role"`
+	// PrivateOriginAS is the public AS a route whose origin is private is
+	// announced as once the border routers remove private ASes: normally
+	// the operator's own AS. ROV validates such routes as private-origin-mode
+	// says. Zero leaves it unset.
+	PrivateOriginAS uint32 `mapstructure:"private-origin-as"`
+	// PrivateOriginMode is how the border routers remove private ASes,
+	// which decides the AS a private-origin route is validated as:
+	// nearest-public (they remove every private AS) or all-private (only
+	// when the whole path is private). Empty leaves it unset; with nothing
+	// setting it, nearest-public.
+	PrivateOriginMode string `mapstructure:"private-origin-mode"`
 }
+
+// Private-origin modes (PeerGroupConfig.PrivateOriginMode).
+const (
+	PrivateOriginNearestPublic = "nearest-public"
+	PrivateOriginAllPrivate    = "all-private"
+)
 
 // VRFConfig names a VRF: the BMP peer instances (and Loc-RIB instances)
 // whose Peer Distinguisher matches one of RDs, on the routers given. The
@@ -568,10 +586,52 @@ func decode(errorUnused bool) (*Config, error) {
 	// checks keys per type with the new rule types.
 	if err := viper.Unmarshal(&cfg, func(dc *mapstructure.DecoderConfig) {
 		dc.ErrorUnused = errorUnused
+		dc.DecodeHook = mapstructure.ComposeDecodeHookFunc(wholeUint32, dc.DecodeHook)
 	}); err != nil {
 		return nil, fmt.Errorf("failed to parse config: %w", err)
 	}
+	if err := explicitZeroPrivateOriginAS(); err != nil {
+		return nil, err
+	}
 	return &cfg, nil
+}
+
+// wholeUint32 refuses a number that a uint32 field (an AS number) cannot
+// hold, because the decoder would otherwise truncate it to another valid
+// one: 1.34464 (asdot) to 1, 4295031796 to 64500.
+func wholeUint32(_, to reflect.Type, data any) (any, error) {
+	if to.Kind() != reflect.Uint32 {
+		return data, nil
+	}
+	v := reflect.ValueOf(data)
+	switch {
+	case v.CanFloat() && v.Float() != float64(uint32(v.Float())),
+		v.CanInt() && v.Int() != int64(uint32(v.Int())),
+		v.CanUint() && v.Uint() != uint64(uint32(v.Uint())):
+		return nil, fmt.Errorf("%v is not a whole number from 0 to 4294967295", data)
+	}
+	return data, nil
+}
+
+// explicitZeroPrivateOriginAS refuses private-origin-as: 0, which decodes
+// the same as no private-origin-as and would otherwise be silently ignored.
+func explicitZeroPrivateOriginAS() error {
+	groups, _ := viper.Get("peer-groups").([]any)
+	for i, g := range groups {
+		m, ok := g.(map[string]any)
+		if !ok {
+			continue
+		}
+		v, ok := m["private-origin-as"]
+		if !ok {
+			continue
+		}
+		if rv := reflect.ValueOf(v); (rv.CanInt() && rv.Int() == 0) || (rv.CanUint() && rv.Uint() == 0) ||
+			(rv.CanFloat() && rv.Float() == 0) || v == "0" {
+			return fmt.Errorf("config validation failed: peer-groups[%d] (%v): private-origin-as 0 must be a public AS number: not private (RFC 6996), 0, 23456, 65535 or 4294967295", i, m["name"])
+		}
+	}
+	return nil
 }
 
 // setDefaults registers the default of every key that has one.
@@ -701,8 +761,9 @@ func validate(cfg *Config) error {
 }
 
 // validatePeerGroups checks each peer-groups entry: a valid, unique name, a
-// well-formed match that names only defined VRFs and no peer groups, and a
-// valid neighbor-role.
+// well-formed match that names only defined VRFs and no peer groups, a
+// valid neighbor-role, a public private-origin-as and a known
+// private-origin-mode.
 func validatePeerGroups(groups []PeerGroupConfig, vrfs []VRFConfig) error {
 	known := make(map[string]bool, len(vrfs))
 	for _, v := range vrfs {
@@ -739,6 +800,14 @@ func validatePeerGroups(groups []PeerGroupConfig, vrfs []VRFConfig) error {
 		}
 		if g.NeighborRole != "" && !validNeighborRoles[g.NeighborRole] {
 			return fmt.Errorf("peer-groups[%d] (%s): invalid neighbor-role %q: must be provider, customer, peer, rs or rs-client", i, g.Name, g.NeighborRole)
+		}
+		if a := g.PrivateOriginAS; a != 0 && !types.IsPublicASN(a) {
+			return fmt.Errorf("peer-groups[%d] (%s): private-origin-as %d must be a public AS number: not private (RFC 6996), 0, 23456, 65535 or 4294967295", i, g.Name, a)
+		}
+		switch g.PrivateOriginMode {
+		case "", PrivateOriginNearestPublic, PrivateOriginAllPrivate:
+		default:
+			return fmt.Errorf("peer-groups[%d] (%s): invalid private-origin-mode %q: must be nearest-public or all-private", i, g.Name, g.PrivateOriginMode)
 		}
 	}
 	return nil

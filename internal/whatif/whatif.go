@@ -182,7 +182,7 @@ func (s *Simulator) SimulateRejectInvalid(ctx context.Context, opts *Options) (*
 		peerCount[peerKey].Rejected++
 		prefixSet[r.Prefix.String()] = struct{}{}
 
-		originASN := r.OriginASN()
+		originASN := r.ValidatedOriginASN()
 		originSet[originASN] = struct{}{}
 
 		o, ok := originCount[originASN]

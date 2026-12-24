@@ -99,14 +99,14 @@ func (a *GlobalCorrelateAction) Enrich(ctx context.Context, event *Event) {
 	case <-ctx.Done():
 		event.GlobalVisibility = &external.GlobalVisibilityResult{
 			QueriedAt:   time.Now(),
-			LocalOrigin: event.Route.OriginASN(),
+			LocalOrigin: event.Route.ValidatedOriginASN(),
 			Consensus:   external.ConsensusInconclusive,
 			Error:       "correlation queue timed out: " + ctx.Err().Error(),
 		}
 		return
 	}
 
-	result := external.Correlate(ctx, a.provider, event.Route.Prefix, event.Route.OriginASN(), a.cacheTTL)
+	result := external.Correlate(ctx, a.provider, event.Route.Prefix, event.Route.ValidatedOriginASN(), a.cacheTTL)
 	event.GlobalVisibility = &result
 
 	a.log.Debug("global visibility correlated",

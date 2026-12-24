@@ -140,6 +140,12 @@ const (
 	// unknown the origin is the router's member AS (LocalASN). ROAs are
 	// registered under the confederation identifier, so a VRP may not match.
 	OriginConfedMember
+	// OriginSubstituted: the origin from the path is a private AS, and ROV
+	// validated the route as another AS: the one it is announced as once
+	// private ASes are removed (a peer group's private-origin-as and
+	// private-origin-mode). OriginAS never returns it; only ROV and explain
+	// use it.
+	OriginSubstituted
 )
 
 // OriginAS returns the route's origin AS per RFC 6811 §2, and where it came
@@ -221,6 +227,15 @@ func (r *Route) onlyLocalAS() bool {
 func (r *Route) OriginASN() uint32 {
 	asn, _ := r.OriginAS()
 	return asn
+}
+
+// ValidatedOriginASN is the AS ROV checked the route as: ROV.ValidatedOrigin
+// when a private origin was replaced, else OriginASN.
+func (r *Route) ValidatedOriginASN() uint32 {
+	if r.ROV.ValidatedOrigin != 0 {
+		return r.ROV.ValidatedOrigin
+	}
+	return r.OriginASN()
 }
 
 // OriginIsNone reports whether the route's origin is RFC 6811's NONE: the
@@ -552,10 +567,14 @@ func (s ROVState) String() string {
 // table holds millions of these. Which VRPs matched, and how, is worked out
 // again at query time (rov.Annotator.Explain) rather than stored.
 type ROVResult struct {
-	State       ROVState
-	Code        ROVReasonCode
-	MatchedVRPs []VRP
-	Reason      string
+	State ROVState
+	Code  ROVReasonCode
+	// ValidatedOrigin is the AS the route was validated as when that is
+	// not its origin AS: a private origin replaced per its peer groups'
+	// private-origin-as and private-origin-mode. Zero otherwise.
+	ValidatedOrigin uint32
+	MatchedVRPs     []VRP
+	Reason          string
 }
 
 // ROVReasonCode says why a route has its ROV state, as RFC 6811 and
