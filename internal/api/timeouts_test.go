@@ -112,12 +112,14 @@ func TestSlowRequestHeadersAreCutOff(t *testing.T) {
 	tm.readHeader = 200 * time.Millisecond
 	addr, _ := serveTest(t, largeRoutesServer(t, 1), tm)
 
+	// Start timing before the dial: the server's ReadHeaderTimeout starts at
+	// accept, which can come before Dial returns.
+	start := time.Now()
 	c, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	start := time.Now()
 	io.WriteString(c, "GET /api/v1/status HTTP/1.1\r\nHost: raven\r\n") // no final CRLF
 	c.SetReadDeadline(time.Now().Add(10 * time.Second))
 	_, err = io.ReadAll(c)
