@@ -123,6 +123,11 @@ func (m *Manager) Inject(ctx context.Context, rule *FlowspecRule) error {
 		rule.DryRun = true
 	}
 
+	// An expired rule for the same key may still be in GoBGP. It is withdrawn
+	// first: once replaced in the registry, it would never be.
+	key := rule.CanonicalKey()
+	m.reap(ctx, key)
+
 	// Phase 1: atomic limit check + registry insertion. The rule is held
 	// until phase 2 ends: toggled live before its approval is refused, it
 	// would stay in GoBGP with no registry entry left to expire it.
@@ -146,7 +151,6 @@ func (m *Manager) Inject(ctx context.Context, rule *FlowspecRule) error {
 	} else {
 		err = m.goLive(ctx, rule)
 	}
-	key := rule.CanonicalKey()
 	if err != nil {
 		m.registry.Remove(key)
 		return err

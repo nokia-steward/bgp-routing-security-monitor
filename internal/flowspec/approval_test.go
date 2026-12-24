@@ -336,6 +336,19 @@ func expiredLiveRule(t *testing.T, m *Manager) *FlowspecRule {
 	return r
 }
 
+// An expired rule is withdrawn from GoBGP before a new one for the same key
+// asks for approval: if that one is refused, nothing is left to withdraw it.
+func TestRefusedRuleDoesNotStrandTheExpiredOne(t *testing.T) {
+	status := http.StatusOK
+	m, g := approvalManager(t, ManagerConfig{}, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) })
+	expiredLiveRule(t, m)
+	status = http.StatusForbidden
+	if err := m.Inject(context.Background(), locRIBRule()); !errors.Is(err, ErrApprovalDenied) {
+		t.Errorf("Inject: %v, want ErrApprovalDenied", err)
+	}
+	g.check(t, 1, 1)
+}
+
 // While the reaper withdraws an expired rule, a new one for the same key is
 // refused: the reaper would remove it from the registry, and nothing would
 // expire it in GoBGP.

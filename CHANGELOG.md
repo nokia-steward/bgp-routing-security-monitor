@@ -325,6 +325,8 @@ the entries below.
 - A rule toggled live while it waited for its first approval stayed in GoBGP
   for good if that approval was then refused: it was no longer in the registry
   to expire. A rule that waits for an approval can no longer be toggled.
+- An expired flowspec rule could stay in GoBGP for good when the same prefix
+  triggered a rule again before the reaper had withdrawn it, or while it did.
 - A flowspec action with neither `dry_run: true` nor a `gobgp_address` crashed
   `raven serve` on its first rule. The rule is now rejected with an error in
   the log.
