@@ -49,9 +49,13 @@ raven config check --config /etc/raven/raven.yaml
 It reads the file as `raven serve` does (without `--config`: `./raven.yaml`,
 then `/etc/raven/raven.yaml`), with `RAVEN_*` environment variables applied,
 and prints every unknown key as `file:line:column: path: unknown key`, then
-the first invalid value, if any. It prints `file: OK` and exits 0 when
-`raven serve` would accept the config, and exits 1 otherwise, or when there
-is no config file to check. Environment variables that are not RAVEN keys
+the first invalid value, if any. It also prints, as
+`file: warning: ...`, the warnings `raven serve` logs at startup about the
+config (a [peer group](#peer-groups) that can never supply a setting). It
+prints `file: OK` (or `file: OK, N warnings`) and exits 0 when
+`raven serve` would accept the config, warnings or not, and exits 1
+otherwise, or when there is no config file to check. No flag makes
+warnings fail the check. Environment variables that are not RAVEN keys
 are not reported.
 
 ## Full Configuration Reference
@@ -127,6 +131,13 @@ vrfs:                               # optional; see Named VRFs
   - name: internet-mobile
     rds: ["65000:100", "65000:1*"]  # RDs or patterns (* and ? after the colon)
     routers: ["upe-*"]              # optional: address, CIDR or sysName glob
+
+peer-groups:                        # optional; see Peer Groups
+  - name: mobile-no-rov
+    match: {vrfs: [internet-mobile]} # routers, vrfs, rds, peers, asns; empty: every peer
+    rov: false                      # overrides validation.rov for these peers
+    # aspa: true                    # overrides validation.aspa
+    # neighbor-role: customer       # ASPA procedure, as in aspa-peers
 ```
 
 Before you expose RAVEN beyond the monitoring host, read
@@ -262,17 +273,35 @@ and, for `expire-interval: 300`:
 Each `RTR sync complete` log line also reports the cache's own value
 (`expire`) beside the one in effect (`expire_effective`).
 
+### Peer Groups Section
+
+`peer-groups` sets validation per BMP peer: `rov`, `aspa` and
+`neighbor-role` for the peers each group's `match` accepts. See
+[Peer Groups](#peer-groups) below.
+
 ### Validation Section
 
 RAVEN picks the ASPA verification procedure for each route from the BMP
-peer that sent it: an `aspa-peers` entry for the peer's address first, then
-one for the peer's ASN, then `aspa-default-procedure`. See
+peer that sent it, highest precedence first:
+
+1. an `aspa-peers` entry for the peer's address (`config-address`);
+2. an `aspa-peers` entry for the peer's ASN (`config-asn`);
+3. the `neighbor-role` of the peer's [peer groups](#peer-groups)
+   (`peer-group`);
+4. the neighbor's BGP Role (`bgp-role`): reserved; RAVEN reads BGP Roles
+   but does not use them for ASPA yet;
+5. `aspa-default-procedure` (`default`).
+
+`aspa-peers` names single sessions, so it wins over a peer group, which may
+cover a whole VRF. The name in brackets is the route's
+`aspa_procedure_source`. See
 [ASPA Path Verification](../getting-started/concepts.md#upstream-and-downstream-verification)
 for what the two procedures check and why the choice matters.
 
 **`validation.rov`** — With `true` (the default), RAVEN validates every
-route's origin against the VRPs. With `false`, RAVEN never runs ROV: every
-route's ROV state is `NotEvaluated` with the reason `ROV disabled`, routes
+route's origin against the VRPs. A [peer group](#peer-groups)'s `rov`
+overrides it for the group's peers. With `false`, RAVEN does not run ROV:
+every route's ROV state is `NotEvaluated` with the reason `ROV disabled`, routes
 have no VRP trace (`rov_vrps`), and an RTR update gives no route an ROV
 state. Routes have the posture
 [`not-evaluated`](security-postures.md#not-evaluated); ASPA still runs, so a
@@ -284,7 +313,9 @@ update.
 **`validation.aspa`** — With `true` (the default), RAVEN verifies ASPA once
 an RTR cache has synced at protocol version 2, the first with ASPA data;
 until then every route's ASPA state is `Unknown` with the reason
-`no ASPA data (no RTR v2 session)`. With `false`, RAVEN never verifies
+`no ASPA data (no RTR v2 session)`. A [peer group](#peer-groups)'s `aspa`
+overrides it for the group's peers, either way; RAVEN tracks ASPA data
+whenever ASPA is on for some peer. With `false`, RAVEN does not verify
 ASPA, and every route's ASPA state is `NotEvaluated` with the reason
 `ASPA disabled` (it was `Unknown` before); for posture it counts as
 `Unknown`. See
@@ -349,7 +380,7 @@ RAVEN reads `aspa-peers` once at startup; restart it to apply changes.
 
 <a id="validationaspa-default-procedure"></a>
 **`validation.aspa-default-procedure`** — The procedure for peers that no
-`aspa-peers` entry maps:
+`aspa-peers` entry maps and no peer group gives a `neighbor-role`:
 
 - `upstream` (default) — Verify every unmapped peer as a customer, lateral
   peer or route server. A provider's ordinary transit routes can fail this
@@ -366,6 +397,104 @@ what the neighbor is.
 
 - `unverifiable` (default) — Mark the route as ASPA Unverifiable. Safe and correct.
 - `best-effort` — Validate AS_SEQUENCE segments, skip AS_SET segments.
+
+<a id="peer-groups"></a>
+### Peer Groups
+
+`peer-groups` sets `rov`, `aspa` and `neighbor-role` per BMP peer. Each
+group has a `name`, a `match` and the settings it sets:
+
+| Key | Meaning |
+|---|---|
+| `name` | Letters, digits, `.`, `_` and `-`; unique |
+| `match` | The peers the group covers: `routers` (address, CIDR or sysName glob), `vrfs` (configured names, `global`, `unnamed`), `rds`, `peers` (addresses or CIDRs), `asns` (numbers or ranges such as `64512-65534`). Every key given must match; within one, any value. An empty `match` covers every peer; an empty list (`vrfs: []`) is refused |
+| `rov` | `true` or `false`: overrides `validation.rov` |
+| `aspa` | `true` or `false`: overrides `validation.aspa` |
+| `neighbor-role` | `provider`, `customer`, `peer`, `rs` or `rs-client`, as in `aspa-peers`: picks the ASPA procedure where no `aspa-peers` entry names the peer; not applied to iBGP peers (see below) |
+
+**Resolution.** A peer is matched against every group, in order. Each
+setting is taken from the **first matching group that sets it**; a
+setting no matching group sets falls through to `validation.*` (and, for
+the ASPA procedure, to `aspa-default-procedure`). So two groups can each
+supply part of a peer's settings:
+
+```yaml
+peer-groups:
+  - name: mobile-no-rov
+    match: {vrfs: [internet-mobile]}
+    rov: false
+  - name: mobile-customers
+    match: {vrfs: [internet-mobile], peers: ["10.20.0.0/16"]}
+    neighbor-role: customer
+```
+
+A CE at 10.20.1.1 in `internet-mobile` gets `rov: false` from
+`mobile-no-rov` and `neighbor-role: customer` from `mobile-customers`; its
+`aspa` comes from `validation.aspa`. A later group never overrides a
+setting an earlier matching group already set.
+
+**Precedence with `aspa-peers`.** For the ASPA procedure, `aspa-peers`
+entries come first (see [Validation Section](#validation-section)):
+
+```yaml
+validation:
+  aspa-peers:
+    - address: 192.0.2.1            # the transit provider's session
+      neighbor-role: provider
+peer-groups:
+  - name: global-customers
+    match: {vrfs: [global]}
+    neighbor-role: customer
+```
+
+The transit provider at 192.0.2.1 is in the global VRF too, but its
+`aspa-peers` entry wins: it is verified as a provider (`downstream`,
+`config-address`), and every other global peer as a customer
+(`upstream`, `peer-group`).
+
+A Loc-RIB route has no neighbor address (RFC 9069): it matches on its
+router, VRF and neighbor AS, the first AS of its path. A group whose
+`match` lists `peers` never matches it.
+
+**iBGP peers.** A group's `neighbor-role` does not apply to an iBGP peer,
+one whose AS is the router's own. An iBGP peer does not add its AS to the
+path, so the neighbor-AS check that a role turns on would fail every route
+it sends. A group matched on a VRF covers the route reflectors too, so the
+role is ignored for them: they get `aspa-default-procedure`, and
+`raven explain` says that the group's role did not apply. An `aspa-peers`
+entry for the peer still applies. Until the router's own AS is known from
+its Peer Up (and for a route restored from a snapshot, until the router
+sends it again), a group's role picks the procedure but does not turn on
+the neighbor-AS check.
+
+**Where to see it.** `/api/v1/routes`, `/api/v1/watch` and
+`raven routes --format json` give `peer_groups`, the groups a route's peer
+matched, in order (omitted when none); `raven routes --format wide` has a
+`PEER GROUPS` column. `raven explain` says which group, `aspa-peers` entry
+or `validation.*` setting supplied each of `rov`, `aspa` and
+`neighbor-role`.
+
+**At startup** RAVEN logs how many groups there are and how many set each
+setting (`peer groups configured`), so `rov_enabled=false` in
+`RAVEN started` is not taken for ROV off everywhere. It logs a WARN, also
+printed by `raven config check`:
+
+- for a group that can never supply anything: one that sets no setting, or
+  whose every setting an earlier group already sets for every peer it
+  matches (an earlier group with an empty `match`, say);
+- for each setting that an earlier group always overrides with another
+  value, as when a wide `neighbor-role: customer` group comes before a
+  transit peer's `neighbor-role: provider` group. Put the specific group
+  first. Overlapping groups that agree get no warning;
+- for a group with an empty `match` that turns `rov` or `aspa` off: it does
+  so for every peer.
+
+The check compares matches value by value, so it warns only when it is
+sure. RAVEN refuses to start on a missing, invalid or repeated name, a
+malformed `match`, an empty list in a `match`, a `match` naming an
+undefined VRF or using `peer-groups`, or an unknown `neighbor-role`.
+
+RAVEN reads `peer-groups` once at startup; restart it to apply changes.
 
 ### Outputs Section
 

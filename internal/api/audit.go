@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/audit"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/peergroup"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/routetable"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/scope"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
@@ -15,7 +16,14 @@ import (
 type AuditHandler struct {
 	table *routetable.Table
 	vrfs  *vrf.Resolver
+	// profiles names the peer groups that switched ROV or ASPA off, for
+	// the audit's informational lines; nil names none.
+	profiles PeerProfiler
 }
+
+// SetPeerProfiler sets where the audit reads each route's peer-group
+// profile. raven serve passes its engine.
+func (h *AuditHandler) SetPeerProfiler(p PeerProfiler) { h.profiles = p }
 
 // NewAuditHandler creates a new AuditHandler backed by the given route
 // table; vrfs names VRFs (nil when none are configured).
@@ -67,6 +75,10 @@ func (h *AuditHandler) handleAudit(w http.ResponseWriter, r *http.Request) {
 		}
 		routes = kept
 	}
-	report := audit.Analyze(routerID, rib, routes, h.vrfs.OfPeer)
+	var profileOf func(*types.Route) peergroup.Profile
+	if h.profiles != nil {
+		profileOf = h.profiles.Profile
+	}
+	report := audit.Analyze(routerID, rib, routes, h.vrfs.OfPeer, profileOf)
 	writeJSON(w, report)
 }

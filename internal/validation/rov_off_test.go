@@ -118,7 +118,7 @@ func TestROVOffExplainAndRestore(t *testing.T) {
 func TestASPAOffIsNotEvaluated(t *testing.T) {
 	e, _, _ := rovOffEngine(t)
 	e.SetROVEnabled(true)
-	e.SetASPAUnavailable(ASPAReasonDisabled)
+	e.SetASPAEnabled(false)
 	r := leakRoute()
 	e.ValidateRoute(r)
 	if r.ASPA.State != types.ASPANotEvaluated || r.ASPA.Reason != ASPAReasonDisabled {
@@ -128,7 +128,8 @@ func TestASPAOffIsNotEvaluated(t *testing.T) {
 		t.Errorf("posture = %s, want origin-only (ROV Valid, ASPA as Unknown)", r.SecurityPosture)
 	}
 
-	e.SetASPAUnavailable(ASPAReasonNoData)
+	e.SetASPAEnabled(true)
+	e.SetASPAData(false)
 	e.ValidateRoute(r)
 	if r.ASPA.State != types.ASPAUnknown {
 		t.Errorf("with no ASPA data, ASPA = %s, want Unknown", r.ASPA.State)

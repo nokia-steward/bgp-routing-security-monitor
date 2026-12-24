@@ -1,6 +1,10 @@
 package audit
 
-import "fmt"
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
 
 // generateRecommendations applies 7 condition rules to produce actionable
 // advice, then adds informational lines for routes ROV or ASPA did not check.
@@ -75,13 +79,13 @@ func generateRecommendations(r *RouterAuditReport) []string {
 	// rules leave out.
 	if c.rovOff > 0 {
 		recs = append(recs, fmt.Sprintf(
-			"ROV is off for %d route(s) by config (validation.rov: false): they are not-evaluated, not uncovered, and not counted in ROV coverage.",
-			c.rovOff))
+			"ROV is off for %d route(s) by config (%s): they are not-evaluated, not uncovered, and not counted in ROV coverage.",
+			c.rovOff, offSources(c.rovOffBy, "validation.rov")))
 	}
 	if c.aspaOff > 0 {
 		recs = append(recs, fmt.Sprintf(
-			"ASPA is off for %d route(s) by config (validation.aspa: false): they are not counted in ASPA coverage.",
-			c.aspaOff))
+			"ASPA is off for %d route(s) by config (%s): they are not counted in ASPA coverage.",
+			c.aspaOff, offSources(c.aspaOffBy, "validation.aspa")))
 	}
 	if c.pending > 0 {
 		recs = append(recs, fmt.Sprintf(
@@ -90,4 +94,28 @@ func generateRecommendations(r *RouterAuditReport) []string {
 	}
 
 	return recs
+}
+
+// offSources says what switched a check off: global (validation.rov or
+// validation.aspa) and each peer group, with their route counts, or, with
+// no split known (by nil), "<global> or a peer group".
+func offSources(by map[string]int, global string) string {
+	if by == nil {
+		return global + " or a peer group"
+	}
+	var parts []string
+	if n := by[""]; n > 0 {
+		parts = append(parts, fmt.Sprintf("%s: %d", global, n))
+	}
+	groups := make([]string, 0, len(by))
+	for g := range by {
+		if g != "" {
+			groups = append(groups, g)
+		}
+	}
+	sort.Strings(groups)
+	for _, g := range groups {
+		parts = append(parts, fmt.Sprintf("peer group %s: %d", g, by[g]))
+	}
+	return strings.Join(parts, "; ")
 }

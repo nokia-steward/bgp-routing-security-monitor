@@ -153,6 +153,17 @@ func renderRoute(w io.Writer, e explain.Explanation, at time.Time) {
 		line += "   received " + rt.Timestamp
 	}
 	fmt.Fprintln(w, line)
+	// Where the route's settings came from, when a peer group is involved:
+	// a peer can take each setting from a different group.
+	if st := e.Settings; len(st.PeerGroups) > 0 {
+		role := st.NeighborRole.Value
+		if role == "" {
+			role = "none"
+		}
+		fmt.Fprintf(w, "  peer groups %s\n", strings.Join(st.PeerGroups, ", "))
+		fmt.Fprintf(w, "    rov %s from %s   aspa %s from %s   neighbor-role %s from %s\n",
+			st.ROV.Value, st.ROV.From, st.ASPA.Value, st.ASPA.From, role, st.NeighborRole.From)
+	}
 	if e.Stored == nil {
 		fmt.Fprintf(w, "  evaluated %s against current RPKI data; matches the stored annotation\n", at.Format(time.RFC3339Nano))
 	} else {

@@ -99,7 +99,8 @@ func TestWatchShowsFailingHop(t *testing.T) {
 }
 
 // raven routes sends --peer with --prefix, and --format wide shows the
-// failing ASPA hop as C->P, or "-" when there is none.
+// failing ASPA hop as C->P, or "-" when there is none, and the peer groups
+// the route's peer matched, or "-".
 func TestRoutesPeerAndFailingHop(t *testing.T) {
 	var got url.Values
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -109,7 +110,8 @@ func TestRoutesPeerAndFailingHop(t *testing.T) {
   "posture":"path-suspect","aspa_procedure":"upstream","aspa_procedure_source":"default",
   "aspa_failing_hop":{"customer_asn":1199,"provider_asn":65000}},
  {"prefix":"1.1.1.0/24","peer":"80.81.194.180","origin_asn":13335,"rov":"Valid","aspa":"Valid",
-  "posture":"secured","aspa_procedure":"upstream","aspa_procedure_source":"default"}]`)
+  "posture":"secured","aspa_procedure":"upstream","aspa_procedure_source":"peer-group",
+  "peer_groups":["mobile-no-rov","mobile-customers"]}]`)
 	}))
 	defer srv.Close()
 	out := runCLI(t, srv, "routes", "--prefix", "1.1.1.0/24", "--peer", "80.81.194.180", "--router", "192.0.2.1", "--format", "wide")
@@ -117,8 +119,9 @@ func TestRoutesPeerAndFailingHop(t *testing.T) {
 		t.Errorf("routes query = %q, want prefix, peer and router", got.Encode())
 	}
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	if len(lines) != 3 || !strings.HasSuffix(strings.TrimSpace(lines[0]), "FAILING HOP") ||
-		!strings.HasSuffix(strings.TrimSpace(lines[1]), "1199->65000") || !strings.HasSuffix(strings.TrimSpace(lines[2]), "-") {
+	if len(lines) != 3 || !strings.HasSuffix(strings.TrimSpace(lines[0]), "FAILING HOP  PEER GROUPS") ||
+		!strings.HasSuffix(strings.TrimSpace(lines[1]), "1199->65000  -") ||
+		!strings.HasSuffix(strings.TrimSpace(lines[2]), "-            mobile-no-rov,mobile-customers") {
 		t.Errorf("wide output:\n%s", out)
 	}
 	runCLI(t, srv, "routes", "--prefix", "", "--peer", "", "--router", "", "--format", "table")

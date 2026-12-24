@@ -129,15 +129,15 @@ func checkASPA(t *testing.T, s *Server, r types.Route, state types.ASPAState, re
 // of a one-AS path.
 func TestASPAUnknownWithoutV2Session(t *testing.T) {
 	s, cache := aspaTestServer(t, true)
-	if got := s.engine.ASPAUnavailable(); got != validation.ASPAReasonNoData {
-		t.Fatalf("before any sync: ASPA unavailable %q, want %q", got, validation.ASPAReasonNoData)
+	if s.engine.ASPAData() {
+		t.Fatal("before any sync: ASPA data, want none")
 	}
 	syncV1(t, s, cache)
 	r := singleHop()
 	s.ingestRoute(r, 1, 1)
 	checkASPA(t, s, r, types.ASPAUnknown, validation.ASPAReasonNoData, types.PostureOriginOnly)
-	if got := s.engine.ASPAUnavailable(); got != validation.ASPAReasonNoData {
-		t.Errorf("after the version 1 sync: ASPA unavailable %q, want %q", got, validation.ASPAReasonNoData)
+	if s.engine.ASPAData() {
+		t.Error("after the version 1 sync: ASPA data, want none")
 	}
 }
 
@@ -145,7 +145,7 @@ func TestASPAUnknownWithoutV2Session(t *testing.T) {
 func TestASPAVerifiedWithV2Session(t *testing.T) {
 	s, cache := aspaTestServer(t, true)
 	sendV2Sync(cache.Next(5 * time.Second).Conn)
-	waitUntil(t, "ASPA on after the version 2 sync", func() bool { return s.engine.ASPAUnavailable() == "" })
+	waitUntil(t, "ASPA on after the version 2 sync", s.engine.ASPAData)
 	r := singleHop()
 	s.ingestRoute(r, 1, 1)
 	checkASPA(t, s, r, types.ASPAValid, "", types.PostureSecured)
@@ -174,7 +174,7 @@ func TestASPAOnAfterUpgradeRevalidates(t *testing.T) {
 		t.Fatalf("after the re-probe: query at version %d, want 2", q.Version)
 	}
 	sendV2Sync(q.Conn)
-	waitUntil(t, "ASPA on after the upgrade", func() bool { return s.engine.ASPAUnavailable() == "" })
+	waitUntil(t, "ASPA on after the upgrade", s.engine.ASPAData)
 	revalidateNow(t, s)
 	checkASPA(t, s, r, types.ASPAValid, "", types.PostureSecured)
 }
@@ -217,20 +217,20 @@ func TestASPASwitchRequestsRevalidation(t *testing.T) {
 		}
 	}
 	for i, step := range []struct {
-		cache  string
-		v2     bool
-		reason string
-		want   bool
+		cache string
+		v2    bool
+		data  bool
+		want  bool
 	}{
-		{"a", false, validation.ASPAReasonNoData, false}, // still no ASPA: nothing to redo
-		{"a", true, "", true},                            // first version 2 sync: on
-		{"b", false, "", false},                          // another cache at version 1: still on
-		{"a", true, "", false},                           // again: no change
-		{"a", false, validation.ASPAReasonNoData, true},  // the last version 2 cache falls back: off
+		{"a", false, false, false}, // still no ASPA data: nothing to redo
+		{"a", true, true, true},    // first version 2 sync: data
+		{"b", false, true, false},  // another cache at version 1: still data
+		{"a", true, true, false},   // again: no change
+		{"a", false, false, true},  // the last version 2 cache falls back: none
 	} {
 		s.noteASPASource(step.cache, step.v2)
-		if got := s.engine.ASPAUnavailable(); got != step.reason {
-			t.Errorf("step %d: ASPA unavailable %q, want %q", i, got, step.reason)
+		if got := s.engine.ASPAData(); got != step.data {
+			t.Errorf("step %d: ASPA data %v, want %v", i, got, step.data)
 		}
 		if got := requested(); got != step.want {
 			t.Errorf("step %d: revalidation requested %v, want %v", i, got, step.want)
@@ -243,7 +243,8 @@ func TestASPASwitchRequestsRevalidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	off.noteASPASource("a", true)
-	if got := off.engine.ASPAUnavailable(); got != validation.ASPAReasonDisabled || len(off.revalidateCh) != 0 {
-		t.Errorf("disabled: ASPA unavailable %q, %d requests; want %q and none", got, len(off.revalidateCh), validation.ASPAReasonDisabled)
+	if off.engine.ASPAEnabled() || off.engine.ASPAData() || len(off.revalidateCh) != 0 {
+		t.Errorf("disabled: ASPA enabled %v, data %v, %d requests; want off, no data tracked, none",
+			off.engine.ASPAEnabled(), off.engine.ASPAData(), len(off.revalidateCh))
 	}
 }

@@ -9,6 +9,14 @@ All notable changes to RAVEN are recorded here.
 What a v0.5.0 user meets on upgrade. Each item is explained in full in
 the entries below.
 
+- New optional `peer-groups` config (see Added). Without it nothing
+  changes. Routes gain a `peer_groups` field in `/api/v1/routes`,
+  `/api/v1/watch` and `raven routes --format json` (omitted when a peer
+  matches no group), `raven routes --format wide` a last column
+  `PEER GROUPS`, `raven explain --format json` a `settings` object, and
+  `aspa_procedure_source` and the `source` label of
+  `raven_aspa_validations_total` a value `peer-group`. Consumers must accept
+  the new value.
 - `raven serve` no longer starts on a config with a key it does not know: a
   misspelt key, or one left over from an older release. Run
   `raven config check --config <file>` against every config before
@@ -199,6 +207,38 @@ the entries below.
   worst posture and `raven check stealthy`'s RIB states all come from it,
   and tests fail when a posture is missing from it or from
   `schema/rtr-impact.v1.json`.
+- Peer groups (`peer-groups`, see
+  [Peer Groups](docs/user-guide/configuration.md#peer-groups)): `rov`,
+  `aspa` and `neighbor-role` per BMP peer, for the peers each group's
+  `match` covers (routers, VRFs, RDs, peer addresses, peer ASNs; Loc-RIB
+  routes match on the neighbor AS of their path).
+  - **Resolution:** a peer is matched against every group, in order, and
+    each setting comes from the first matching group that sets it, else
+    from `validation.*`. A group can turn ROV off for a VRF and a later one
+    set the neighbor-role of some of its peers.
+  - **Precedence for the ASPA procedure**, highest first: `aspa-peers` by
+    address, `aspa-peers` by ASN, the peer groups' `neighbor-role`, (the
+    BGP Role, reserved), `aspa-default-procedure`. `aspa-peers` stays
+    fully supported.
+  - **ROV or ASPA off by a group** gives `NotEvaluated` as
+    `validation.rov: false` or `validation.aspa: false` do, so the
+    posture
+    [`not-evaluated`](docs/user-guide/security-postures.md#not-evaluated)
+    can now come from a peer group. `aspa: true` in a group with
+    `validation.aspa: false` verifies that group's routes once an RTR cache
+    syncs at version 2.
+  - **Visibility:** `peer_groups` on routes (`/api/v1/routes`,
+    `/api/v1/watch`, `raven routes` JSON and `--format wide`), and
+    `settings` in `raven explain`: the groups matched and where `rov`,
+    `aspa` and `neighbor-role` each came from (a group, an `aspa-peers`
+    entry, or `validation.*`).
+  - **Startup:** an INFO line with the number of groups and how many set
+    each setting, and a WARN for a group that can never supply a setting
+    (it sets none, or an earlier group covering every peer it matches
+    already sets each of its settings). `raven config check` prints the
+    same warnings and still exits 0 (`file: OK, N warnings`). Invalid
+    names, malformed matches, undefined VRFs and unknown roles are startup
+    errors.
 
 ### Changed
 - Each route takes about 130 bytes less (8%), and a full revalidation is about 15% faster.
@@ -296,8 +336,9 @@ the entries below.
   only at routes ROV or ASPA checked (`NotFound`, ASPA `Unknown`), so they
   no longer fire when ROV or ASPA is switched off by config or when routes
   are pending (before the first RTR sync, say). Instead, the audit says
-  that ROV or ASPA is off for N routes by config, or that N routes are not
-  validated yet, and a report with only pending routes no longer says the
+  that ROV or ASPA is off for N routes by config, naming what switched it
+  off (`validation.rov` or each peer group, with counts), or that N routes
+  are not validated yet, and a report with only pending routes no longer says the
   posture looks healthy.
 - The OpenTelemetry `raven.peer.routes` metric gave every count the
   posture `unverified`. Each peer's routes are now counted by their real

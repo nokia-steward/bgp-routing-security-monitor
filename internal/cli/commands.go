@@ -571,6 +571,7 @@ type routeRow struct {
 		CustomerASN uint32 `json:"customer_asn"`
 		ProviderASN uint32 `json:"provider_asn"`
 	} `json:"aspa_failing_hop"`
+	PeerGroups []string `json:"peer_groups"`
 }
 
 // vrp is the wide VRP column: the VRP that decided the route's ROV, as
@@ -583,8 +584,9 @@ func (r routeRow) vrp() string {
 	return fmt.Sprintf("%s-%d AS%d", v.Prefix, v.MaxLength, v.ASN)
 }
 
-// printRoutes writes the raven routes table; wide adds the deciding VRP and
-// the ASPA procedure, its source and the failing hop. The VRF column is the
+// printRoutes writes the raven routes table; wide adds the deciding VRP,
+// the ASPA procedure, its source, the failing hop and the peer groups the
+// route's peer matched. The VRF column is the
 // VRF name, or the raw RD when no configured VRF names the instance (a named
 // VRF's RD is in --format json's peer_distinguisher).
 func printRoutes(out io.Writer, routes []routeRow, wide bool) {
@@ -596,7 +598,7 @@ func printRoutes(out io.Writer, routes []routeRow, wide bool) {
 	pw := prefixColWidth(prefixes)
 	fmt.Fprintf(tw, "%-*s\tROUTER\tVRF\tPEER\tRIB\tORIGIN\tROV\tASPA\tPOSTURE", pw, "PREFIX")
 	if wide {
-		fmt.Fprint(tw, "\tVRP\tASPA PROCEDURE\tPROCEDURE SOURCE\tFAILING HOP")
+		fmt.Fprint(tw, "\tVRP\tASPA PROCEDURE\tPROCEDURE SOURCE\tFAILING HOP\tPEER GROUPS")
 	}
 	fmt.Fprintln(tw)
 	for _, r := range routes {
@@ -620,7 +622,11 @@ func printRoutes(out io.Writer, routes []routeRow, wide bool) {
 			if h := r.ASPAFailingHop; h != nil {
 				hop = fmt.Sprintf("%d->%d", h.CustomerASN, h.ProviderASN)
 			}
-			fmt.Fprintf(tw, "\t%s\t%s\t%s\t%s", r.vrp(), r.ASPAProcedure, r.ASPAProcedureSource, hop)
+			groups := "-"
+			if len(r.PeerGroups) > 0 {
+				groups = strings.Join(r.PeerGroups, ",")
+			}
+			fmt.Fprintf(tw, "\t%s\t%s\t%s\t%s\t%s", r.vrp(), r.ASPAProcedure, r.ASPAProcedureSource, hop, groups)
 		}
 		fmt.Fprintln(tw)
 	}

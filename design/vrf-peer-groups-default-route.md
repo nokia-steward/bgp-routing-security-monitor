@@ -73,9 +73,38 @@ path; the type does not change.
 | D2 | What does a route show when ROV is turned off for its peer? | A new state, `NotEvaluated`, with its own posture `not-evaluated`, counted apart from `unverified`. |
 | D3 | Customers that originate the operator's prefixes from a private ASN | Substitute: validate the route as the configured AS, and say so in the reason. |
 | D4 | Default-route rules | Both directions: a default that appears where it must not, and a default that disappears (withdrawn, or the session carrying it went down) where it must be. |
-| D5 | Peer-group precedence | First match in list order, like an ACL. Then `validation.aspa-peers` (kept, deprecated). Then the global defaults. |
+| D5 | Peer-group precedence | **Revised after the #154 review; see "D5 revised" below.** Originally: first match in list order, like an ACL; then `validation.aspa-peers` (kept, deprecated); then the global defaults. Now: per-setting resolution across every matching group, and `aspa-peers` before peer groups for the ASPA procedure, not deprecated. |
 | D6 | Unknown config keys | Startup error, listing the key. A typo must not silently disable a "must fire" rule. |
 | D7 | How are routers, VRFs, peers and peer groups selected? | One scope type, `scope.Scope` (see "Scope"), for route filters, VRF definitions, peer-group `match` and rule conditions. |
+
+### D5 revised (PR3b, after Antoine's #154 review)
+
+The first version of PR3 (#154) built D5 as written. Antoine's review
+found two problems, and we changed the decision:
+
+1. **Precedence for the ASPA procedure.** `aspa-peers` names single
+   sessions; a peer group may cover a whole VRF. With groups first, a
+   `match: {vrfs: [global]}` customer group overrode the `aspa-peers`
+   address entry of a transit provider in the same VRF, verifying the
+   provider as a customer. The order is now, highest first: `aspa-peers`
+   by address (`config-address`), `aspa-peers` by ASN (`config-asn`), peer
+   groups (`peer-group`), the BGP Role (`bgp-role`, slot reserved for
+   Antoine's #153 part 2), `aspa-default-procedure` (`default`).
+2. **First match per peer.** With one profile per peer from the first
+   matching group, a group that turns ROV off for a VRF and a later group
+   that sets the neighbor-role of some peers in it could not both apply:
+   the CE got one or the other. Resolution is now **per setting**: a peer is
+   matched against every group, in order, and each setting (rov, aspa,
+   neighbor-role; private-origin-as with PR3c) comes from the first
+   matching group that sets it, else from `validation.*`. Which group
+   supplied each setting is kept and shown (`peer_groups` on routes,
+   provenance in `raven explain`).
+3. **The `aspa-peers` deprecation is dropped.** It is not superseded:
+   it stays the way to name single sessions, above peer groups.
+
+Startup warns about a group that can never supply a setting (it sets none,
+or an earlier group covering every peer it matches already sets each of
+its settings), and logs how many groups set each setting.
 
 ## 1. Named VRFs
 
@@ -174,8 +203,11 @@ other. That limit is tracked apart and out of this design's PRs.
 
 ### Config
 
+(As revised: each setting from the first matching group that sets it; see
+"D5 revised". `private-origin-as` comes with PR3c.)
+
 ```yaml
-peer-groups:                       # ordered; first match wins
+peer-groups:                       # ordered; per setting, first group that sets it
   - name: dia-customers
     match:
       routers: ["upe-*"]           # sysName or address, glob
@@ -197,9 +229,10 @@ peer-groups:                       # ordered; first match wins
   match; within a dimension, any listed value matches. An empty `match`
   matches every peer (a catch-all). `peer-groups` inside a group's own
   `match` is a startup error.
-- Unset settings fall back to the global `validation.*` values.
-- `validation.aspa-peers` keeps working, checked after `peer-groups`.
-  Startup logs a deprecation notice with the equivalent `peer-groups` entry.
+- Unset settings fall through to later matching groups, then to the global
+  `validation.*` values.
+- `validation.aspa-peers` keeps working, checked before `peer-groups` for
+  the ASPA procedure, and is not deprecated (D5 revised).
 - Group names are referenced from event triggers (`peer_group:`). Unknown
   references are a startup error.
 
@@ -344,7 +377,7 @@ No cooldown on these: each occurrence alerts.
 |---|---|---|---|
 | 1 | Foundations: strict config (D6); event pre-matching and `raven_events_dropped_total`; `NotEvaluated` as the zero value of ROV/ASPA state, without new config yet; `validation.rov: false` no longer skips ASPA | none | M |
 | 2 | Named VRFs: Scope type, config, resolution, `vrf`/`rd` filters on API and CLI, `vrf` on every output (routes, watch, explain, peers, audit, rtr impact, events, webhooks with `peer_type`), `vrf` metric label, status line, VRF-split warning | 1 | M |
-| 3 | Peer groups: config, matcher on PeerRef, profiles (rov, aspa, neighbor-role, private-origin-as), `not-evaluated` posture, substitution threaded through Explain/restore/revalidation/what-if, aspa-peers deprecation | 1, 2 | L |
+| 3 | Split after review (#154) into: 3a posture foundations (one posture list, `not-evaluated`, `pending`); 3b peer groups (config, matcher on PeerRef, per-setting resolution of rov, aspa, neighbor-role with provenance, precedence per D5 revised, `peer_groups` on routes and in explain, startup checks); 3c private-origin-as (substitution threaded through Explain/restore/revalidation/what-if). No aspa-peers deprecation | 1, 2 | L |
 | 4 | Event conditions: `prefix match`, `event`, `vrf`, `peer_group`, `router`, `peer`, `not`, `peer_down` events | 2, 3 | M |
 | 5 | Docs (peer groups, rule cookbook; the VRF guide came with PR2), example config, Grafana VRF variable, a lab scenario that leaks a default into the global table (on a lab VRF node added in its own PR before this one) | 1-4 | S |
 
