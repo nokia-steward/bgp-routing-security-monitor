@@ -65,12 +65,20 @@ still run.
 |---|---|---|
 | `posture` | `postures` | Route currently has one of the listed postures (steady-state); any posture but `pending` |
 | `posture_change` | `postures` | Route posture transitions *to* one of the listed postures; any posture but `pending` |
-| `prefix` | `prefix` | Route prefix falls within (or equals) the configured supernet |
+| `prefix` | `prefix` or `prefixes` | Route prefix is one of the listed prefixes or, with `match: longer` (the default), falls within one; `match: exact` matches the listed prefixes only |
 | `asn` | `asns` | Route involves one of the listed ASNs |
 | `protected_asn` | `asns` | Origin-invalid route hijacks a prefix authorised for one of the listed ASNs |
 | `cache_unhealthy` | - | RTR cache becomes unreachable |
 | `rib` | `ribs` | Route is in one of the listed RIBs |
-| `compound` | - | AND/OR composition of any of the above trigger types |
+| `event` | `events` | The event is one of `announce` (a new route), `update` (a known route's attributes or posture changed), `withdraw` (one route withdrawn) or `peer_down` (a peer instance's routes withdrawn at once) |
+| `vrf` | `vrfs` | The route's, or the downed peer's, VRF is one of the listed: configured VRF names, `global` or `unnamed` |
+| `peer_group` | `peer_groups` | The route's, or the downed peer's, peer is in one of the listed peer groups |
+| `router` | `routers` | The monitored router is one of the listed: an address or CIDR, or a BMP sysName glob (`*`, `?`) |
+| `peer` | `peers` | The BGP peer is one of the listed: an address or CIDR, IPv4 or IPv6 |
+| `compound` | - | AND/OR/NOT composition of any of the above trigger types |
+
+See [Rule Conditions](#rule-conditions) for `match`, `event`, `vrf`,
+`peer_group`, `router` and `peer`, and [Peer Down Events](#peer-down).
 
 `posture` evaluates current state on every event; it fires even if the posture has not changed. `posture_change` fires only on transitions: when `old_posture != new_posture` and the new posture matches. Use `posture_change` for alerting (avoids re-firing on every update for a route that is already in a bad state); use `posture` inside compound triggers when you need to combine a steady-state check with another condition.
 
@@ -113,14 +121,101 @@ route, however many other RIBs report the same route. Expect it to fire on
 some of your own routes too; see
 [Internal routes show as Invalid](../troubleshooting.md#internal-routes-show-as-invalid).
 
+<a id="rule-conditions"></a>
+### Rule Conditions
+
+These triggers say *where* and *what kind of* event a rule is about. Each
+matches on its own, but they are meant for `compound` triggers, combined
+with each other and with a `prefix` or posture trigger.
+
+**`prefix` and `match`** - `prefix` takes one prefix, `prefixes` a list;
+give either or both. `match: longer`, the default, matches a listed prefix
+and every route more specific than it, so `0.0.0.0/0` matches every IPv4
+route. `match: exact` matches the listed prefixes themselves only:
+
+```yaml
+- type: prefix
+  prefixes: ["0.0.0.0/0", "::/0"]
+  match: exact            # the IPv4 and IPv6 default routes, nothing else
+```
+
+Any other `match` is a configuration error. An IPv4 prefix never matches
+an IPv6 route, nor the reverse.
+
+**`event`** - keeps a rule to kinds of change: `announce` (`new_route`,
+a route seen for the first time), `update` (`posture_change`, a known
+route whose attributes or posture changed), `withdraw` (`route_withdraw`,
+one route withdrawn) and `peer_down`. An unknown name is a configuration
+error, and RAVEN does not start.
+
+**`vrf`, `peer_group`, `router`, `peer`** - each selects peer instances by
+one dimension, as the [route filters](vrfs.md) and `peer-groups[].match`
+do:
+
+| Type | Key | Values |
+|---|---|---|
+| `vrf` | `vrfs` | Configured VRF names, `global` (distinguisher 0) or `unnamed` (an RD no configured VRF names) |
+| `peer_group` | `peer_groups` | Configured `peer-groups` names. A peer in several groups matches a condition that names any one of them |
+| `router` | `routers` | A router address or CIDR, or a BMP sysName glob, which matches once the router's Initiation has been seen |
+| `peer` | `peers` | A BGP peer address or CIDR |
+
+Within one condition, any listed value matches. They match route events
+and `peer_down` events, and never an event with no peer, such as
+`cache_unhealthy` or `rtr_stale`. A `vrf` name that is not configured
+(other than `global` and `unnamed`), or a `peer_group` name that is not,
+stops RAVEN from starting, so a typo cannot leave a rule matching nothing.
+A Loc-RIB route has no peer address, so a `peer` condition never matches
+it.
+
+**Route conditions and `peer_down`** - `prefix`, `rib`, `posture`,
+`posture_change`, `asn` and `protected_asn` are about one route. A
+`peer_down` event has no route, and they never match it: pair a
+`peer_down` rule with `vrf`, `peer_group`, `router` or `peer` conditions
+instead. `source` does not match it either, though its payload says
+`source: bmp`, so that rules written before `peer_down` existed do not
+start firing on it: select it with `event: [peer_down]`.
+
+<a id="peer-down"></a>
+### Peer Down Events
+
+When a router's BMP Peer Down withdraws all of a peer's routes, or a BMP
+session ends and its routes go with it, RAVEN sends no per-route
+`withdraw` events. It sends one `peer_down` event per peer instance
+(router, peer and route distinguisher) instead:
+
+- A **BMP Peer Down** gives one `peer_down` for its peer instance, whether
+  or not it had routes left (`cause: peer_down`).
+- The **end of a BMP session** gives one `peer_down` for each peer instance
+  the session owned routes of (`cause: session_end`).
+- When a router opens a new session while its old one is still open, the
+  new session takes over each route it re-announces. When the old session
+  ends, the routes it still owns go, with one `peer_down` for each peer
+  instance that still had some (`cause: session_superseded`), counting
+  them. A peer whose routes all moved to the new session gets none.
+- A **Loc-RIB instance** (RFC 9069) gives one too, with `peer_type`
+  `loc-rib`: on a router that exports only its Loc-RIB, that is the only
+  sign the VRF's table, and its default route, is gone. Its `peer_groups`
+  are the groups that match the instance by router and VRF; a group that
+  matches on `peers` or `asns` does not.
+- **Adj-RIB-Out** gives none, as a withdrawn Adj-RIB-Out route gives no
+  `withdraw`: a Peer Down sent for a peer's Adj-RIB-Out, or a session end's
+  peer instance with only Adj-RIB-Out routes. Adj-RIB-Out routes are not
+  in `routes_removed`.
+
+The event goes out as the withdrawal is applied, in the order the router
+sent it, with the number of routes it removed. Like the RTR cache events,
+`peer_down` reaches notification actions only (webhook, log), never
+Flowspec. A `peer_down` is a BMP event (`source: bmp`): the RTR bulk guard
+never holds or counts it. A `cooldown` applies per peer instance.
+
 ### Compound Triggers
 
-A compound trigger combines multiple sub-triggers with boolean AND or OR logic. Use it to narrow a broad trigger to a specific prefix scope, or to merge several independent conditions into a single rule.
+A compound trigger combines multiple sub-triggers with boolean AND, OR or NOT logic. Use it to narrow a broad trigger to a specific prefix scope, or to merge several independent conditions into a single rule.
 
 ```yaml
 trigger:
   type: compound
-  operator: and          # "and": all must match, "or": any must match
+  operator: and          # "and": all must match, "or": any must match, "not": see below
   triggers:
     - type: posture_change
       postures: ["origin-invalid"]
@@ -136,6 +231,34 @@ This fires only when a route that falls within `192.0.2.0/24` transitions to `or
 |---|---|
 | `and` | Every sub-trigger matches (intersection) |
 | `or` | At least one sub-trigger matches (union) |
+| `not` | Its one sub-trigger does not match an event it applies to |
+
+`not` takes exactly one sub-trigger; any other number is a configuration
+error. It matches only the events its sub-trigger could have matched:
+`not` around a route condition (`prefix`, `rib`, a posture, `asn`) matches
+route events whose route fails it, never a `peer_down` or RTR cache event;
+`not` around a `vrf`, `peer_group`, `router` or `peer` condition matches
+route and `peer_down` events outside it. Around a compound trigger, it
+matches the events every sub-trigger applies to. So this rule fires on
+withdrawals of anything but a default route outside the global table, and
+not on `peer_down`:
+
+```yaml
+trigger:
+  type: compound
+  operator: and
+  triggers:
+    - type: event
+      events: [withdraw]
+    - type: compound
+      operator: not
+      triggers:
+        - { type: vrf, vrfs: [global] }
+    - type: compound
+      operator: not
+      triggers:
+        - { type: prefix, prefixes: ["0.0.0.0/0", "::/0"], match: exact }
+```
 
 Sub-triggers can themselves be compound; nesting is fully supported:
 
@@ -312,6 +435,67 @@ This rule fires only when an `origin-invalid` route covers a prefix for which
 a VRP names your ASN as the sole authorised originator — a strong signal that
 your prefix is being hijacked.
 
+<a id="default-route-rules"></a>
+### Default-route rules
+
+Two kinds of default-route alert, in both directions: a default route that
+appears where it must not, and one that disappears where it must be. The
+second takes two rules for the VRF, one per way the default can go, so the
+alert says which happened: the route was withdrawn, or the session that
+carried it went down (one `peer_down` instead of a `withdraw` per route).
+`match: exact` keeps the prefix condition to the default routes; without
+it, `0.0.0.0/0` matches every IPv4 route. None has a cooldown: every
+occurrence alerts.
+
+```yaml
+vrfs:
+  - name: internet-mobile
+    rds: ["65000:100"]
+
+events:
+  rules:
+    # A default route must never appear in the global table.
+    - name: default-in-global-table
+      trigger:
+        type: compound
+        operator: and
+        triggers:
+          - { type: prefix, prefixes: ["0.0.0.0/0", "::/0"], match: exact }
+          - { type: vrf, vrfs: [global] }
+          - { type: event, events: [announce] }
+      actions:
+        - { type: webhook, url: "https://hooks.example.com/raven" }
+    # The internet-mobile VRF must always carry a default: alert when it
+    # is withdrawn...
+    - name: default-withdrawn-from-vrf
+      trigger:
+        type: compound
+        operator: and
+        triggers:
+          - { type: prefix, prefixes: ["0.0.0.0/0", "::/0"], match: exact }
+          - { type: vrf, vrfs: [internet-mobile] }
+          - { type: event, events: [withdraw] }
+      actions:
+        - { type: webhook, url: "https://hooks.example.com/raven" }
+    # ...and when a session in the VRF goes down.
+    - name: vrf-session-down
+      trigger:
+        type: compound
+        operator: and
+        triggers:
+          - { type: vrf, vrfs: [internet-mobile] }
+          - { type: event, events: [peer_down] }
+      actions:
+        - { type: webhook, url: "https://hooks.example.com/raven" }
+```
+
+`vrf-session-down` fires for every session in the VRF that goes down,
+whether or not it carried the default; add a `peer` or `peer_group`
+condition to keep it to the sessions that do. A router that exports
+several RIBs fires `default-in-global-table` and
+`default-withdrawn-from-vrf` once per RIB; add a `rib` condition to keep
+them to one. More recipes come with the rule cookbook.
+
 ---
 
 ## Webhooks
@@ -374,8 +558,53 @@ for one route apart. For a Loc-RIB route, `peer_addr` is `0.0.0.0` and
 }
 ```
 
+When the router's BMP sysName is known, the payload carries it as
+`router_name`; when the peer is in [peer groups](configuration.md), it
+carries them, in config order, as `peer_groups`. Both are omitted
+otherwise.
+
+A `peer_down` payload has no route: `prefix` and `rib` are `""`, and the
+route fields (`origin_asn`, the postures and states) are empty. It names
+the peer instance in the same fields as a route event, and adds a
+`peer_down` object with the `cause` (`peer_down`, a BMP Peer Down;
+`session_end`, the end of the BMP session that owned the routes; or
+`session_superseded`, the end of that session after a newer one from the
+same router replaced it) and
+`routes_removed`, how many routes the withdraw-all removed, Adj-RIB-Out
+routes not counted:
+
+```json
+{
+  "id": "0f1c9d2e-1234-5678-abcd-ef0123456789",
+  "timestamp": "2026-12-15T09:41:07Z",
+  "type": "peer_down",
+  "rule_name": "vrf-session-down",
+  "router_id": "192.0.2.1",
+  "router_name": "upe-1",
+  "prefix": "",
+  "peer_addr": "10.20.0.5",
+  "peer_distinguisher": "65000:100",
+  "vrf": "internet-mobile",
+  "peer_groups": ["vpn-default-only"],
+  "peer_type": "rd",
+  "rib": "",
+  "peer_asn": 64530,
+  "origin_asn": 0,
+  "old_posture": "",
+  "new_posture": "",
+  "rov_state": "",
+  "aspa_state": "",
+  "cache_name": "",
+  "source": "bmp",
+  "peer_down": {"cause": "peer_down", "routes_removed": 2}
+}
+```
+
 The `log` action logs the route's `peer`, `peer_distinguisher` and `rib`
-with each firing, for the same reason.
+with each firing, for the same reason. For a `peer_down` it logs the
+instance's `peer`, `peer_distinguisher`, `vrf`, `peer_asn`, `peer_type`,
+`cause` and `routes_removed`; with any event, `router_name` and
+`peer_groups` when they are known.
 
 ### HMAC Signing
 

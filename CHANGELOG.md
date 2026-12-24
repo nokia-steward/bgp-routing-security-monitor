@@ -69,6 +69,20 @@ the entries below.
 - `deploy/prometheus/raven-alerts.yml` no longer filters address and port
   router labels in the BMP alerts. Upgrade RAVEN before you load the new
   rules (see Fixed).
+- Event rules: existing rules fire as before; `prefix` keeps matching
+  longer prefixes unless a rule says `match: exact`, and no existing
+  trigger matches the new `peer_down` events, `source: bmp` included.
+  Webhook payloads gain `router_name` and `peer_groups` when known, and a
+  rule with the new `event: [peer_down]` condition sends a new `type`,
+  `peer_down`, with a `peer_down` object; consumers must accept the new
+  fields and type (see Added).
+- A trigger key that the trigger's type does not read, which used to be
+  ignored, now stops `raven serve` from starting and fails
+  `raven config check`, naming the rule, the trigger type and the key:
+  `postures` on a `prefix` trigger, `asn_match` on `protected_asn`,
+  `match` on anything but `prefix`, and so on. So does an unknown trigger
+  type, which `raven config check` used to pass. Run `raven config check`
+  against every config before upgrading (see Added).
 
 ### Added
 - Named VRFs (see the [Named VRFs](docs/user-guide/vrfs.md) guide):
@@ -239,6 +253,49 @@ the entries below.
     same warnings and still exits 0 (`file: OK, N warnings`). Invalid
     names, malformed matches, undefined VRFs and unknown roles are startup
     errors.
+- Event rule conditions (see
+  [Rule Conditions](docs/user-guide/active-response.md#rule-conditions)):
+  - **`prefix`:** `prefixes`, a list, beside `prefix`; and `match: exact`,
+    which matches the listed prefixes only, so `0.0.0.0/0` and `::/0` match
+    just the default routes. `match: longer`, the default, is the earlier
+    behaviour.
+  - **`event`:** `events: [announce, update, withdraw, peer_down]`, for
+    `new_route`, `posture_change`, `route_withdraw` and `peer_down`. An
+    unknown name is a configuration error.
+  - **`vrf`, `peer_group`, `router`, `peer`:** keep a rule to VRFs
+    (configured names, `global`, `unnamed`), peer groups (a peer in several
+    matches any of them), routers (address, CIDR or sysName glob) or BGP
+    peers (address or CIDR), on route and `peer_down` events. A `vrf` or
+    `peer_group` name that is not configured stops `raven serve` from
+    starting, and fails `raven config check`.
+  - **`compound` `operator: not`**, with exactly one sub-trigger. It matches
+    the events its sub-trigger applies to and does not match: `not` around
+    a route condition never matches a `peer_down` or RTR cache event.
+- `peer_down` events (see
+  [Peer Down Events](docs/user-guide/active-response.md#peer-down)): one
+  per BMP peer instance when a BMP Peer Down, or the end of the BMP session
+  that owned its routes, withdraws them all, where no per-route event is
+  sent. They carry the router and its sysName, the peer, its AS, RD, VRF,
+  BMP peer type and peer groups, the cause (`peer_down`, `session_end` or
+  `session_superseded`)
+  and the number of routes removed, Adj-RIB-Out not counted. The end of a
+  session a newer one from the same router superseded gives one, with cause
+  `session_superseded`, for each instance that still had routes it owned;
+  an instance whose routes all moved to the new session gets none. A
+  Loc-RIB instance gets one; an Adj-RIB-Out-only instance gets none. They go
+  out as the withdrawal is applied, reach notification actions only, and
+  the RTR bulk guard never holds them. Route conditions (`prefix`, `rib`,
+  postures, `asn`, `protected_asn`) and `source` never match them.
+- Trigger keys are checked per trigger type: a key only other types read
+  (`vrfs` on a `prefix` trigger, `match: exact` on a `vrf` trigger) is a
+  startup error, at any depth of compound triggers, naming the rule, the
+  trigger type and the key. Action keys are not checked per action type.
+- Webhook payloads gain `router_name` (the router's BMP sysName) and
+  `peer_groups` (the peer's groups), each when known, and on `peer_down`
+  events a `peer_down` object with `cause` and `routes_removed`. The `log`
+  action logs the same. The [Default-route rules](docs/user-guide/active-response.md#default-route-rules)
+  section shows the three rules for a default route that appears in the
+  global table or disappears from a VRF.
 
 - Private origins: peer-group settings `private-origin-as` (a public AS:
   what routes with a private origin are announced as once the border

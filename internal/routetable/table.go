@@ -1,6 +1,7 @@
 package routetable
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"hash/fnv"
@@ -68,22 +69,44 @@ type shard struct {
 }
 
 // ownerKey is an owner index entry: a BMP session and one peer it reports,
-// with the peer's Loc-RIB routes apart from its other RIBs. The peer
-// includes the router, so unowned routes (session 0) of the same peer
+// with the peer's Loc-RIB, Adj-RIB-In and Adj-RIB-Out routes apart. The
+// peer includes the router, so unowned routes (session 0) of the same peer
 // address on two routers are two entries.
 type ownerKey struct {
 	session uint64
 	peer    types.PeerRef
-	// locRIB is set for Loc-RIB routes. A Loc-RIB instance's Peer Down
-	// removes only these, a BGP peer's only the others, so neither can
-	// take the other's routes even if they share a peer address.
-	locRIB bool
+	// class is the routes' RIB class. A Loc-RIB instance's Peer Down
+	// removes only its Loc-RIB routes, a BGP peer's only the others, so
+	// neither can take the other's routes even if they share a peer
+	// address. Adj-RIB-Out routes have their own entry so that a
+	// withdraw-all can tell, without reading its routes, how many it
+	// removes of each (Removal.Instances).
+	class ribClass
+}
+
+// ribClass is the owner index's grouping of RIB types.
+type ribClass uint8
+
+const (
+	classAdjRIBIn ribClass = iota
+	classAdjRIBOut
+	classLocRIB
+)
+
+func classOf(rib types.RIBType) ribClass {
+	switch {
+	case rib == types.LocRIB:
+		return classLocRIB
+	case rib.IsAdjRIBOut():
+		return classAdjRIBOut
+	}
+	return classAdjRIBIn
 }
 
 // ownerKeyOf is the owner index entry of a route of peer in RIB rib, owned
 // by session.
 func ownerKeyOf(session uint64, peer types.PeerRef, rib types.RIBType) ownerKey {
-	return ownerKey{session: session, peer: peer, locRIB: rib == types.LocRIB}
+	return ownerKey{session: session, peer: peer, class: classOf(rib)}
 }
 
 // routeSet is keyed by pointer rather than RouteKey: 8 bytes per route
@@ -407,9 +430,19 @@ func (t *Table) WithdrawSession(session uint64) int {
 // going down.
 func (t *Table) DetachPeer(peer types.PeerRef, session uint64, scope types.RIBType) *Removal {
 	peer = types.NewPeerRef(peer.Router, peer.Distinguisher, peer.Addr)
-	keys := []ownerKey{ownerKeyOf(session, peer, scope)}
+	classes := []ribClass{classAdjRIBIn, classAdjRIBOut}
+	if scope == types.LocRIB {
+		classes = []ribClass{classLocRIB}
+	}
+	sessions := []uint64{session}
 	if session != 0 {
-		keys = append(keys, ownerKeyOf(0, peer, scope))
+		sessions = append(sessions, 0)
+	}
+	var keys []ownerKey
+	for _, sess := range sessions {
+		for _, c := range classes {
+			keys = append(keys, ownerKey{session: sess, peer: peer, class: c})
+		}
 	}
 	rm := &Removal{t: t}
 	for i := range t.shards {
@@ -417,7 +450,7 @@ func (t *Table) DetachPeer(peer types.PeerRef, session uint64, scope types.RIBTy
 		s.mu.Lock()
 		for _, k := range keys {
 			if set, ok := s.owned[k]; ok {
-				rm.add(set)
+				rm.addFor(k, set)
 				delete(s.owned, k)
 			}
 		}
@@ -442,7 +475,7 @@ func (t *Table) DetachSession(session uint64) *Removal {
 		s.mu.Lock()
 		for k, set := range s.owned {
 			if k.session == session {
-				rm.add(set)
+				rm.addFor(k, set)
 				delete(s.owned, k)
 			}
 		}
@@ -486,6 +519,33 @@ type Removal struct {
 	sets []routeSet
 	cur  []*types.Route
 	n    int
+	// instances are the peer instances of a DetachPeer or DetachSession
+	// (Instances); index finds one by peer and Loc-RIB while detaching.
+	instances []DetachedInstance
+	index     map[instanceKey]int
+}
+
+type instanceKey struct {
+	peer   types.PeerRef
+	locRIB bool
+}
+
+// DetachedInstance is one peer instance whose routes a withdraw-all
+// detached: a BGP peer's Adj-RIBs, or a Loc-RIB instance's Loc-RIB.
+type DetachedInstance struct {
+	Peer types.PeerRef
+	// LocRIB is set for a Loc-RIB instance.
+	LocRIB bool
+	// PeerASN and PeerType are as one of the instance's routes carries
+	// them.
+	PeerASN  uint32
+	PeerType uint8
+	// Routes is how many of its Adj-RIB-In (or Loc-RIB) routes were
+	// detached, AdjRIBOut how many of its Adj-RIB-Out routes. Both are
+	// known when the withdraw-all is detached, in stream order: a route
+	// re-announced while the Removal is still being applied was detached
+	// first, and is counted.
+	Routes, AdjRIBOut int
 }
 
 func (rm *Removal) add(set routeSet) {
@@ -493,8 +553,71 @@ func (rm *Removal) add(set routeSet) {
 	rm.n += len(set)
 }
 
+// addFor adds the routes of owner index entry k, counting them under its
+// peer instance. It reads one route of the set for the instance's peer AS
+// and type, so it costs O(1) per set. The caller holds the set's shard
+// lock.
+func (rm *Removal) addFor(k ownerKey, set routeSet) {
+	rm.add(set)
+	ik := instanceKey{k.peer, k.class == classLocRIB}
+	if rm.index == nil {
+		rm.index = map[instanceKey]int{}
+	}
+	i, ok := rm.index[ik]
+	if !ok {
+		rm.instances = append(rm.instances, DetachedInstance{Peer: ik.peer, LocRIB: ik.locRIB})
+		i = len(rm.instances) - 1
+		rm.index[ik] = i
+	}
+	d := &rm.instances[i]
+	if k.class == classAdjRIBOut {
+		d.AdjRIBOut += len(set)
+	} else {
+		d.Routes += len(set)
+	}
+	// An inbound route's peer AS and type are the instance's; an
+	// Adj-RIB-Out route's only when no inbound route said.
+	if d.PeerASN == 0 || k.class != classAdjRIBOut {
+		for r := range set {
+			d.PeerASN, d.PeerType = r.PeerASN, r.PeerType
+			break
+		}
+	}
+}
+
 // Len returns the number of routes detached, including any since replaced.
 func (rm *Removal) Len() int { return rm.n }
+
+// Instances returns the peer instances whose routes a DetachPeer or
+// DetachSession detached, with how many of each instance's routes, ordered
+// by router, distinguisher, peer address and Loc-RIB last. A DetachPeer
+// has one instance at most (its owned and unowned routes are counted
+// together), and none if it detached nothing. The caller must not modify
+// the result.
+func (rm *Removal) Instances() []DetachedInstance {
+	if rm.index != nil {
+		slices.SortFunc(rm.instances, func(a, b DetachedInstance) int {
+			if c := a.Peer.Router.Compare(b.Peer.Router); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(a.Peer.Distinguisher, b.Peer.Distinguisher); c != 0 {
+				return c
+			}
+			if c := a.Peer.Addr.Compare(b.Peer.Addr); c != 0 {
+				return c
+			}
+			switch {
+			case a.LocRIB == b.LocRIB:
+				return 0
+			case a.LocRIB:
+				return 1
+			}
+			return -1
+		})
+		rm.index = nil // sorted; no more detaching
+	}
+	return rm.instances
+}
 
 // Step removes up to budget routes and reports how many it removed and
 // whether the Removal is finished.

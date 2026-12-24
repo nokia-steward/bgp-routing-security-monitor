@@ -2,6 +2,7 @@ package scope
 
 import (
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
@@ -157,47 +158,45 @@ func TestParseASNRange(t *testing.T) {
 // matches everything.
 func TestScopeMatches(t *testing.T) {
 	x := Subject{Router: netip.MustParseAddr("192.0.2.1"), RouterName: "upe-1", VRF: "internet-mobile",
-		RD: 0x0000_fde8_00000064, Peer: netip.MustParseAddr("10.20.0.5"), PeerASN: 64600, PeerGroup: "dia"}
+		RD: 0x0000_fde8_00000064, Peer: netip.MustParseAddr("10.20.0.5"), PeerASN: 64600, PeerGroups: []string{"dia"}}
 	global := x
 	global.VRF, global.RD = VRFGlobal, 0
 	unnamed := x
 	unnamed.VRF, unnamed.RD = "", 0x0000_fde8_0000012c
+	// want lists the subjects that match, by index: 0 x, 1 global, 2 unnamed.
+	subjects := []Subject{x, global, unnamed}
+	all := []int{0, 1, 2}
 	for _, tc := range []struct {
 		name string
 		c    Config
-		want []Subject // of x, global, unnamed: those that match
+		want []int
 	}{
-		{"empty", Config{}, []Subject{x, global, unnamed}},
-		{"vrf name", Config{VRFs: []string{"internet-mobile"}}, []Subject{x}},
-		{"vrf global", Config{VRFs: []string{"global"}}, []Subject{global}},
-		{"vrf unnamed", Config{VRFs: []string{"unnamed"}}, []Subject{unnamed}},
-		{"vrf any of two", Config{VRFs: []string{"global", "unnamed"}}, []Subject{global, unnamed}},
-		{"rd exact", Config{RDs: []string{"65000:300"}}, []Subject{unnamed}},
-		{"rd pattern", Config{RDs: []string{"65000:*"}}, []Subject{x, unnamed}},
-		{"router sysName", Config{Routers: []string{"upe-*"}}, []Subject{x, global, unnamed}},
+		{"empty", Config{}, all},
+		{"vrf name", Config{VRFs: []string{"internet-mobile"}}, []int{0}},
+		{"vrf global", Config{VRFs: []string{"global"}}, []int{1}},
+		{"vrf unnamed", Config{VRFs: []string{"unnamed"}}, []int{2}},
+		{"vrf any of two", Config{VRFs: []string{"global", "unnamed"}}, []int{1, 2}},
+		{"rd exact", Config{RDs: []string{"65000:300"}}, []int{2}},
+		{"rd pattern", Config{RDs: []string{"65000:*"}}, []int{0, 2}},
+		{"router sysName", Config{Routers: []string{"upe-*"}}, all},
 		{"router miss", Config{Routers: []string{"pe-*"}}, nil},
-		{"router CIDR", Config{Routers: []string{"192.0.2.0/24"}}, []Subject{x, global, unnamed}},
-		{"peer CIDR", Config{Peers: []string{"10.20.0.0/16"}}, []Subject{x, global, unnamed}},
+		{"router CIDR", Config{Routers: []string{"192.0.2.0/24"}}, all},
+		{"peer CIDR", Config{Peers: []string{"10.20.0.0/16"}}, all},
 		{"peer miss", Config{Peers: []string{"10.30.0.5"}}, nil},
-		{"asn range", Config{ASNs: []string{"64512-65534"}}, []Subject{x, global, unnamed}},
+		{"asn range", Config{ASNs: []string{"64512-65534"}}, all},
 		{"asn miss", Config{ASNs: []string{"65000"}}, nil},
-		{"peer group", Config{PeerGroups: []string{"dia"}}, []Subject{x, global, unnamed}},
+		{"peer group", Config{PeerGroups: []string{"dia"}}, all},
 		{"peer group miss", Config{PeerGroups: []string{"other"}}, nil},
 		{"all dimensions", Config{Routers: []string{"upe-1"}, VRFs: []string{"internet-mobile"}, RDs: []string{"65000:100"},
-			Peers: []string{"10.20.0.5"}, ASNs: []string{"64600"}, PeerGroups: []string{"dia"}}, []Subject{x}},
+			Peers: []string{"10.20.0.5"}, ASNs: []string{"64600"}, PeerGroups: []string{"dia"}}, []int{0}},
 		{"one dimension fails", Config{VRFs: []string{"internet-mobile"}, ASNs: []string{"1"}}, nil},
 	} {
 		s, err := Parse(tc.c)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
-		for _, sub := range []Subject{x, global, unnamed} {
-			want := false
-			for _, w := range tc.want {
-				if w == sub {
-					want = true
-				}
-			}
+		for i, sub := range subjects {
+			want := slices.Contains(tc.want, i)
 			if got := s.Matches(sub); got != want {
 				t.Errorf("%s: Matches(vrf %q rd %s) = %v, want %v", tc.name, sub.VRF, types.FormatRD(sub.RD), got, want)
 			}
@@ -205,8 +204,31 @@ func TestScopeMatches(t *testing.T) {
 	}
 	// A subject with no peer group never matches a peer-group scope.
 	s, _ := Parse(Config{PeerGroups: []string{"dia"}})
-	if nog := x; s.Matches(func() Subject { nog.PeerGroup = ""; return nog }()) {
+	if nog := x; s.Matches(func() Subject { nog.PeerGroups = nil; return nog }()) {
 		t.Error("peer-group scope matched a peer in no group")
+	}
+}
+
+// A peer can be in several groups: a peer-group scope naming any one of
+// them matches it, and one naming none of them does not.
+func TestScopeMatchesAnyOfSeveralGroups(t *testing.T) {
+	x := Subject{Peer: netip.MustParseAddr("10.20.0.5"), PeerGroups: []string{"dia", "vpn-default-only"}}
+	for _, tc := range []struct {
+		groups []string
+		want   bool
+	}{
+		{[]string{"dia"}, true},
+		{[]string{"vpn-default-only"}, true},
+		{[]string{"other", "vpn-default-only"}, true},
+		{[]string{"other"}, false},
+	} {
+		s, err := Parse(Config{PeerGroups: tc.groups})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := s.Matches(x); got != tc.want {
+			t.Errorf("peer-groups %v: Matches(peer in dia and vpn-default-only) = %v, want %v", tc.groups, got, tc.want)
+		}
 	}
 }
 

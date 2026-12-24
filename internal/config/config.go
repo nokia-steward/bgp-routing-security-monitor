@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -169,15 +170,33 @@ type RuleConfig struct {
 // TriggerConfig is the YAML representation of a trigger.
 // The Type field selects the trigger kind: posture, posture_change, prefix,
 // asn, protected_asn, cache_unhealthy, rib, source, rtr_bulk_change,
-// rtr_stale, rtr_data_regressed, or compound.
+// rtr_stale, rtr_data_regressed, rtr_update_impact, event, vrf, peer_group,
+// router, peer, or compound.
 type TriggerConfig struct {
 	Type     string   `mapstructure:"type"`
 	Postures []string `mapstructure:"postures"`
 	// RIBs is used by the rib trigger: RIB names, adj-rib-in-pre (or
 	// pre-policy), adj-rib-in-post (or post-policy), loc-rib, ...
-	RIBs   []string `mapstructure:"ribs"`
-	Prefix string   `mapstructure:"prefix"`
-	ASNs   []uint32 `mapstructure:"asns"`
+	RIBs []string `mapstructure:"ribs"`
+	// Prefix and Prefixes are used by the prefix trigger: one prefix, more
+	// of them, or both; the trigger matches if any one does.
+	Prefix   string   `mapstructure:"prefix"`
+	Prefixes []string `mapstructure:"prefixes"`
+	// Match is used by the prefix trigger: "longer" (the default) matches
+	// a prefix and every more specific route, "exact" the prefix only.
+	Match string   `mapstructure:"match"`
+	ASNs  []uint32 `mapstructure:"asns"`
+	// Events is used by the event trigger: announce, update, withdraw,
+	// peer_down.
+	Events []string `mapstructure:"events"`
+	// The scope triggers' values, one dimension of a scope.Config each:
+	// VRFs for vrf (configured names, global, unnamed), PeerGroups for
+	// peer_group (configured peer-groups names), Routers for router
+	// (address, CIDR or sysName glob), Peers for peer (address or CIDR).
+	VRFs       []string `mapstructure:"vrfs"`
+	PeerGroups []string `mapstructure:"peer_groups"`
+	Routers    []string `mapstructure:"routers"`
+	Peers      []string `mapstructure:"peers"`
 	// ASNMatch controls how the asn trigger matches: "origin" (default) checks
 	// only the last ASN in the AS path; "path" matches any ASN in the full path.
 	ASNMatch string `mapstructure:"asn_match"`
@@ -191,7 +210,8 @@ type TriggerConfig struct {
 	MinRoutesChanged *int  `mapstructure:"min_routes_changed"`
 	MinMasked        *int  `mapstructure:"min_masked"`
 	FullSyncs        *bool `mapstructure:"full_syncs"`
-	// Operator is used by compound triggers: "and" or "or".
+	// Operator is used by compound triggers: "and", "or" or "not" (exactly
+	// one sub-trigger).
 	Operator string `mapstructure:"operator"`
 	// Triggers holds sub-triggers for compound triggers.
 	Triggers []TriggerConfig `mapstructure:"triggers"`
@@ -580,10 +600,10 @@ func Check() CheckResult {
 func decode(errorUnused bool) (*Config, error) {
 	keepDottedKeys()
 	var cfg Config
-	// TODO(PR4): unknown means not in the schema at all. TriggerConfig and
-	// ActionConfig carry every type's fields, so a key that exists but
-	// means nothing for its trigger or action type is still accepted; PR4
-	// checks keys per type with the new rule types.
+	// Unknown means not in the schema at all. TriggerConfig carries every
+	// trigger type's keys; validate rejects one on the wrong type
+	// (CheckTriggerKeys). ActionConfig's keys are not checked per action
+	// type.
 	if err := viper.Unmarshal(&cfg, func(dc *mapstructure.DecoderConfig) {
 		dc.ErrorUnused = errorUnused
 		dc.DecodeHook = mapstructure.ComposeDecodeHookFunc(wholeUint32, dc.DecodeHook)
@@ -728,6 +748,10 @@ func validate(cfg *Config) error {
 		return err
 	}
 
+	if err := validateEventRules(cfg.Events.Rules, cfg.VRFs, cfg.PeerGroups); err != nil {
+		return err
+	}
+
 	// ASPA AS_SET behavior must be valid
 	switch cfg.Validation.ASPAASSetBehavior {
 	case "unverifiable", "best-effort", "":
@@ -808,6 +832,126 @@ func validatePeerGroups(groups []PeerGroupConfig, vrfs []VRFConfig) error {
 		case "", PrivateOriginNearestPublic, PrivateOriginAllPrivate:
 		default:
 			return fmt.Errorf("peer-groups[%d] (%s): invalid private-origin-mode %q: must be nearest-public or all-private", i, g.Name, g.PrivateOriginMode)
+		}
+	}
+	return nil
+}
+
+// triggerKeys are the keys each trigger type reads, besides type. A key
+// TriggerConfig has that its trigger's type does not read is a startup
+// error: TriggerConfig holds the keys of every type, so a key on the wrong
+// trigger (match: exact on a vrf trigger, vrfs on a prefix trigger) would
+// otherwise decode and be ignored, and a must-fire rule would not say
+// what it seems to. A test checks that every TriggerConfig key is here,
+// and that the events package builds every type.
+var triggerKeys = map[string][]string{
+	"posture":            {"postures"},
+	"posture_change":     {"postures"},
+	"prefix":             {"prefix", "prefixes", "match"},
+	"asn":                {"asns", "asn_match"},
+	"protected_asn":      {"asns"},
+	"cache_unhealthy":    nil,
+	"source":             {"sources"},
+	"rtr_bulk_change":    nil,
+	"rtr_stale":          nil,
+	"rtr_data_regressed": nil,
+	"rtr_update_impact":  {"min_coverage_lost", "min_newly_invalid", "min_routes_changed", "min_masked", "full_syncs"},
+	"rib":                {"ribs"},
+	"event":              {"events"},
+	"vrf":                {"vrfs"},
+	"peer_group":         {"peer_groups"},
+	"router":             {"routers"},
+	"peer":               {"peers"},
+	"compound":           {"operator", "triggers"},
+}
+
+// TriggerTypes returns every trigger type a rule may use, sorted.
+func TriggerTypes() []string {
+	out := make([]string, 0, len(triggerKeys))
+	for t := range triggerKeys {
+		out = append(out, t)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// CheckTriggerKeys checks tc, and its sub-triggers at any depth: a known
+// type, and no key set that its type does not read. The error names the
+// trigger type and the key, and the types that read it.
+func CheckTriggerKeys(tc TriggerConfig) error {
+	allowed, ok := triggerKeys[tc.Type]
+	if !ok {
+		return fmt.Errorf("unknown trigger type %q", tc.Type)
+	}
+	v := reflect.ValueOf(tc)
+	t := v.Type()
+	for i := 0; i < t.NumField(); i++ {
+		key := fieldKey(t.Field(i))
+		if key == "type" || v.Field(i).IsZero() || slices.Contains(allowed, key) {
+			continue
+		}
+		var users []string
+		for _, typ := range TriggerTypes() {
+			if slices.Contains(triggerKeys[typ], key) {
+				users = append(users, typ)
+			}
+		}
+		return fmt.Errorf("key %q does not apply to trigger type %s (only to %s)", key, tc.Type, strings.Join(users, ", "))
+	}
+	for i, sub := range tc.Triggers {
+		if err := CheckTriggerKeys(sub); err != nil {
+			return fmt.Errorf("sub-trigger[%d]: %w", i, err)
+		}
+	}
+	return nil
+}
+
+// validateEventRules checks each event rule's trigger: its keys
+// (CheckTriggerKeys), and the names its vrf and peer_group triggers use, at
+// any depth of compound triggers: each VRF must be configured (or global,
+// or unnamed) and each peer group configured. A typo would otherwise leave
+// a must-fire rule matching nothing. The values are checked when the
+// event engine is built.
+func validateEventRules(rules []RuleConfig, vrfs []VRFConfig, groups []PeerGroupConfig) error {
+	knownVRF := make(map[string]bool, len(vrfs))
+	for _, v := range vrfs {
+		knownVRF[v.Name] = true
+	}
+	knownGroup := make(map[string]bool, len(groups))
+	for _, g := range groups {
+		knownGroup[g.Name] = true
+	}
+	var check func(tc TriggerConfig) error
+	check = func(tc TriggerConfig) error {
+		switch tc.Type {
+		case "vrf":
+			sc, err := scope.Parse(scope.Config{VRFs: tc.VRFs})
+			if err != nil {
+				return fmt.Errorf("vrf trigger: %w", err)
+			}
+			if err := sc.CheckVRFs(func(v string) bool { return knownVRF[v] }); err != nil {
+				return fmt.Errorf("vrf trigger: %w", err)
+			}
+		case "peer_group":
+			for _, g := range tc.PeerGroups {
+				if !knownGroup[g] {
+					return fmt.Errorf("peer_group trigger: unknown peer group %q", g)
+				}
+			}
+		}
+		for i, sub := range tc.Triggers {
+			if err := check(sub); err != nil {
+				return fmt.Errorf("sub-trigger[%d]: %w", i, err)
+			}
+		}
+		return nil
+	}
+	for i, r := range rules {
+		if err := CheckTriggerKeys(r.Trigger); err != nil {
+			return fmt.Errorf("events.rules[%d] (%s): trigger: %w", i, r.Name, err)
+		}
+		if err := check(r.Trigger); err != nil {
+			return fmt.Errorf("events.rules[%d] (%s): trigger: %w", i, r.Name, err)
 		}
 	}
 	return nil
