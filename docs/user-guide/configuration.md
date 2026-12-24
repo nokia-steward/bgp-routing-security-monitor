@@ -109,15 +109,11 @@ outputs:
     path: "/metrics"
   otel:                             # optional OTLP export (see below)
     enabled: false
+  # kafka and file are accepted but not implemented yet (see below)
 
 external:                           # optional third-party correlation (see below)
   ripestat:
     enabled: false
-  # kafka:                          # optional event sink
-  #   brokers: ["localhost:9092"]
-  #   topic: "raven-events"
-  # file:                           # optional event sink
-  #   path: "/var/log/raven/events.ndjson"
 
 logging:
   level: info                       # debug | info | warn | error
@@ -582,11 +578,11 @@ for the full metrics reference.
 **`outputs.otel`** — Optional OTLP metrics export alongside Prometheus. See
 [OpenTelemetry Configuration](#opentelemetry-configuration) below.
 
-**`outputs.kafka`** — Optional event sink that publishes events to a Kafka
-topic (`brokers`, `topic`).
-
-**`outputs.file`** — Optional event sink that appends events to a file
-(`path`, `rotation`).
+**`outputs.kafka`** and **`outputs.file`** — Not implemented yet. The keys
+are accepted, but nothing is published or written: `raven serve` logs a
+WARN for each one set, and `raven config check` prints it. The planned
+route and event export is tracked in issue #168. `bmp.kafka` (reading BMP
+from Kafka) is not implemented either and is warned about the same way.
 
 ### API Section
 
