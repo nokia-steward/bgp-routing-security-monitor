@@ -868,8 +868,8 @@ event then names every cache and the last serial.
 | `rule_action` | `drop` | Flowspec action: `drop` or `rate-limit` |
 | `max_rules` | `100` | Maximum concurrently active rules |
 | `reaper_interval` | `30s` | How often to check for and expire TTL'd rules |
-| `approval_webhook` | — | URL to POST proposed rules to before injecting |
-| `approval_timeout` | `10s` | Time to wait for its answer before the rule is rejected |
+| `approval_webhook` | — | URL to POST each new rule to for [approval](active-response.md#approval-webhook), and again when a dry-run rule is toggled live |
+| `approval_timeout` | `10s` | Time to wait for its answer before the rule or the toggle is rejected |
 
 !!! tip
     Always start with `dry_run: true`. Use `raven flowspec list` to review

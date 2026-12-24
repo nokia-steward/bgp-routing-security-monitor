@@ -52,6 +52,7 @@ A Flowspec action is injected once per prefix and action even when the rule
 fires for several RIBs, because the Flowspec registry dedupes on that key;
 the injected rule, and the approval webhook if one is configured, carry the
 peer of whichever event came first, which for a Loc-RIB event is `0.0.0.0`.
+The approval webhook also gets that event's router and RIB.
 To limit a rule to one RIB, add a `rib` trigger, but note that a router that
 exports only its Loc-RIB then never matches `adj-rib-in-pre`.
 
@@ -497,15 +498,45 @@ POSTs the proposed rule and waits for the answer before injecting:
   ttl: 1h
 ```
 
-The JSON body has the rule's `key`, `prefix`, `origin_asn`, `peer_addr`,
-`action` and `event_id`. Any 2xx status approves the rule. Any other status,
-an error, or no answer within `approval_timeout` (default `10s`) rejects it.
-Rules in `dry_run` mode are sent for approval too.
+```json
+{
+  "key": "192.0.2.0/24|drop",
+  "prefix": "192.0.2.0/24",
+  "origin_asn": 64496,
+  "router_id": "198.51.100.1",
+  "peer_addr": "0.0.0.0",
+  "rib": "loc-rib",
+  "action": "drop",
+  "dry_run": false,
+  "event_id": "7d9f3c1e-52a4-4b0e-9c1d-0a8f6b2e4d11"
+}
+```
 
-!!! note "Known issue"
-    `raven flowspec toggle` currently moves a rule from dry-run to live
-    without calling the approval webhook. A fix that requests approval
-    again on toggle (with `dry_run: false`) is in progress.
+| Field | Description |
+|---|---|
+| `key` | The rule's key, as in `raven flowspec list` |
+| `prefix`, `origin_asn` | The route that triggered the rule |
+| `router_id` | The monitored router that reported the route (its BMP session address) |
+| `peer_addr` | The route's peer; `0.0.0.0` for a Loc-RIB route, which has none |
+| `rib` | The RIB the route is in, as in `raven routes` |
+| `action` | `drop` or `rate-limit` |
+| `dry_run` | `false`: approving injects the rule into GoBGP. `true`: the rule is only tracked |
+| `event_id` | The event that triggered the rule |
+
+Any 2xx status approves the rule. Any other status, an error, or no answer
+within `approval_timeout` (default `10s`) rejects it.
+
+RAVEN asks for approval:
+
+- **for each new rule**, in `dry_run` mode too, so that you can test the whole
+  automation, approval included, before a rule goes live. A rejected rule is
+  discarded;
+- **again when `raven flowspec toggle` takes a dry-run rule live**, with
+  `dry_run: false`. The command waits for the answer. If the rule is rejected,
+  it stays in dry-run and the command prints the reason.
+
+Going back from live to dry-run needs no approval. While a rule waits for an
+approval, `raven flowspec list` shows it as dry-run, and it cannot be toggled.
 
 !!! warning
     Max rules (`max_rules`) is a hard cap. When the registry is full, new
