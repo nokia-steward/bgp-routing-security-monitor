@@ -59,6 +59,9 @@ type Listener struct {
 	// Initiation has been recorded (RouterName returns the new sysName).
 	// raven serve drops the router's cached VRF names with it.
 	onInitiation func(netip.Addr)
+	// onPeerUp, if set, is called with the peer of each Peer Up. raven serve
+	// checks its BGP Roles against the configured neighbor-role with it.
+	onPeerUp func(Peer)
 
 	// testBeforeSend, nil in production, runs in emitFrom with the
 	// session's send lock held, just before the send.
@@ -567,8 +570,7 @@ func (l *Listener) processMessage(
 		if pu.PerPeer.IsLocRIB() || localASN == pu.PerPeer.PeerASN {
 			localRole, remoteRole = types.RoleNone, types.RoleNone // RFC 9234 defines roles for eBGP only
 		}
-		l.peerMu.Lock()
-		l.peers[key] = &Peer{
+		peer := Peer{
 			Router:        routerAddr,
 			Distinguisher: key.Distinguisher,
 			PeerType:      pu.PerPeer.PeerType,
@@ -586,6 +588,9 @@ func (l *Listener) processMessage(
 			session:       sess.id,
 			addPath:       pu.AddPath,
 		}
+		stored := peer // the map's Peer changes under peerMu; the hook gets its own
+		l.peerMu.Lock()
+		l.peers[key] = &stored
 		l.peersGen++
 		l.peerMu.Unlock()
 		setPeerState(sysName, key, 1)
@@ -614,6 +619,9 @@ func (l *Listener) processMessage(
 				"peer", pu.PerPeer.PeerAddr,
 				"local_role", roleLogValue(localRole), "remote_role", roleLogValue(remoteRole),
 			)
+		}
+		if l.onPeerUp != nil {
+			l.onPeerUp(peer)
 		}
 
 	case MsgTypePeerDown:
@@ -739,6 +747,10 @@ var bmpNoTimestamp = time.Unix(0, 0)
 // SetInitiationHook sets a function called with a router's address each
 // time its BMP Initiation has been recorded. Set it before Start.
 func (l *Listener) SetInitiationHook(f func(netip.Addr)) { l.onInitiation = f }
+
+// SetPeerUpHook sets a function called with the peer of each Peer Up, once it
+// has been recorded and logged. Set it before Start.
+func (l *Listener) SetPeerUpHook(f func(Peer)) { l.onPeerUp = f }
 
 // noteInstance records the peer instance of a route monitoring message that
 // carried routes in s, and logs a WARN, once per session, when the session

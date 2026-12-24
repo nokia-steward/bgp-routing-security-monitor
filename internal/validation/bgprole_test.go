@@ -10,6 +10,7 @@ import (
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/peergroup"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/routetable"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/rtr/store"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/scope"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/validation/aspa"
 )
@@ -99,5 +100,39 @@ func TestBGPRoleCounted(t *testing.T) {
 	roleEngine(t, "auto", nil).ValidateRoute(r)
 	if got := aspaValidations(t, "downstream", "bgp-role", "Unknown") - before; got != 1 || r.ASPA.State != types.ASPAUnknown {
 		t.Errorf("counted %v verifications (state %s), want 1 Unknown", got, r.ASPA.State)
+	}
+}
+
+// A mismatch is a configured neighbor-role, from an aspa-peers entry or a
+// peer group, that is not the negotiated one, whatever the default procedure.
+func TestRoleMismatch(t *testing.T) {
+	ref := types.NewPeerRef(netip.MustParseAddr("10.0.0.1"), 0, netip.MustParseAddr("10.0.0.2"))
+	byAddr := []config.ASPAPeer{{Address: "10.0.0.2", NeighborRole: "customer"}}
+	byASN := []config.ASPAPeer{{ASN: 64500, NeighborRole: "customer"}}
+	group := config.PeerGroupConfig{Name: "customers", Match: scope.Config{Peers: []string{"10.0.0.0/24"}}, NeighborRole: "customer"}
+	want := func(src types.ASPAProcedureSource, g string) *RoleMismatch {
+		return &RoleMismatch{Configured: "customer", Source: src, Group: g, Negotiated: types.RoleProvider}
+	}
+	for _, def := range []string{"upstream", "downstream", "auto"} {
+		for _, tc := range []struct {
+			name       string
+			peers      []config.ASPAPeer
+			groups     []config.PeerGroupConfig
+			negotiated types.BGPRole
+			want       *RoleMismatch
+		}{
+			{"address entry", byAddr, nil, types.RoleProvider, want(types.ASPASourceConfigAddress, "")},
+			{"asn entry", byASN, nil, types.RoleProvider, want(types.ASPASourceConfigASN, "")},
+			{"peer group", nil, []config.PeerGroupConfig{group}, types.RoleProvider, want(types.ASPASourcePeerGroup, "customers")},
+			{"same role", byAddr, nil, types.RoleCustomer, nil},
+			{"nothing configured", nil, nil, types.RoleProvider, nil},
+			{"nothing negotiated", byAddr, nil, types.RoleNone, nil},
+			{"unusable role", byAddr, nil, types.RoleInvalid, nil},
+		} {
+			m, ok := roleEngine(t, def, tc.peers, tc.groups...).RoleMismatch(ref, 64500, tc.negotiated)
+			if ok != (tc.want != nil) || (ok && m != *tc.want) {
+				t.Errorf("default %s, %s: %+v, %t; want %+v", def, tc.name, m, ok, tc.want)
+			}
+		}
 	}
 }

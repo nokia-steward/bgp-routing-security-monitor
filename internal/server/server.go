@@ -127,6 +127,12 @@ type Server struct {
 	impactCollector *impact.Collector
 	impactHistory   *impact.History
 	impactCfg       impact.Config
+	// roleRouters (per router label, sessions by role state) and
+	// roleMismatches are the BGP Role gauges' series, kept so that a series
+	// goes to 0 instead of away. Guarded by roleMu.
+	roleMu         sync.Mutex
+	roleRouters    map[string]map[string]int
+	roleMismatches map[roleMismatchKey]int
 	// rpkiRestored: the RPKI stores were restored from a snapshot, so a
 	// cache's first sync replaces restored data (cause snapshot_restore).
 	// Set before the RTR clients start.
@@ -242,6 +248,9 @@ func New(cfg *config.Config, log *slog.Logger) (*Server, error) {
 		evictCh:      make(chan struct{}, 1),
 		listening:    make(chan struct{}),
 		data:         telemetry.NewDataTracker(),
+
+		roleRouters:    make(map[string]map[string]int),
+		roleMismatches: make(map[roleMismatchKey]int),
 	}
 	srv.data.SetThreshold(cfg.RTR.StaleThreshold)
 	// Metric labels name routers as the BMP metrics do: sysName, else address.
@@ -266,6 +275,7 @@ func New(cfg *config.Config, log *slog.Logger) (*Server, error) {
 		srv.vrfs.Invalidate(router)
 		groups.Invalidate(router)
 	})
+	srv.bmpListen.SetPeerUpHook(srv.warnRoleMismatch)
 	if n := peergroup.Count(cfg.PeerGroups); n.Groups > 0 {
 		// So that rov_enabled=false (validation.rov) does not read as ROV
 		// off everywhere when a group turns it on.
@@ -282,6 +292,7 @@ func New(cfg *config.Config, log *slog.Logger) (*Server, error) {
 	srv.apiSrv = api.NewServer(table, srv.bmpListen, vrpStore, log, buildinfo.Version)
 	srv.apiSrv.SetROVExplainer(engine)
 	srv.apiSrv.SetPeerProfiler(engine)
+	srv.apiSrv.SetRoleChecker(engine)
 	srv.apiSrv.SetVRFResolver(srv.vrfs)
 	srv.rtrRegistry = &rtr.Registry{}
 	srv.apiSrv.SetExplainer(&explain.Builder{Engine: engine, ASPA: aspaStore, Caches: srv.rtrRegistry})
@@ -488,7 +499,7 @@ func (s *Server) RunContext(parent context.Context) error {
 		}
 	}
 
-	// Periodically update route table metrics
+	// Periodically update route table and BGP Role metrics
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -498,6 +509,7 @@ func (s *Server) RunContext(parent context.Context) error {
 			select {
 			case <-t.C:
 				s.updateRouteMetrics()
+				s.updateRoleMetrics()
 			case <-ctx.Done():
 				return
 			}

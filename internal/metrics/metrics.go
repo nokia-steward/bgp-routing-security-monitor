@@ -31,6 +31,24 @@ var (
 		Help: "BGP peer state as seen via BMP (1=established, 0=down).",
 	}, []string{"router", "router_addr", "peer", "peer_distinguisher"})
 
+	// eBGP sessions that are up, by which side announced a BGP Role (RFC
+	// 9234) in its OPEN. Labels: router (as raven_bmp_peer_state), state
+	// (BGPRoleStates).
+	BGPRoleSessions = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "raven_bgp_role_sessions",
+		Help: "Number of eBGP sessions that are up, by which side announced a BGP Role (RFC 9234).",
+	}, []string{"router", "state"})
+
+	// Sessions that are up whose configured neighbor-role (aspa-peers or
+	// peer-groups) is not the one their BGP Roles give. Labels: router (as
+	// raven_bmp_peer_state), configured, negotiated (neighbor-role values).
+	// The peers are in /api/v1/peers and the log, not in a label. A series
+	// appears with its first mismatch and then stays, at 0 once resolved.
+	BGPRoleMismatch = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "raven_bgp_role_mismatch",
+		Help: "Number of sessions that are up whose configured neighbor-role differs from the one their BGP Roles (RFC 9234) give.",
+	}, []string{"router", "configured", "negotiated"})
+
 	// NLRI RAVEN does not decode: MP_REACH_NLRI / MP_UNREACH_NLRI for an
 	// address family other than IPv4 or IPv6 unicast. Counted, not
 	// silently dropped. Labels: afi, safi (decimal).
@@ -399,6 +417,20 @@ var MalformedUpdateReasons = map[string][]string{
 		MalformedReasonMPReachNextHop, MalformedReasonMPUnreach, MalformedReasonDuplicateMP,
 		MalformedReasonUpdateLength}, treatAsWithdrawReasons...),
 }
+
+// The states of raven_bgp_role_sessions: who announced a BGP Role. Invalid
+// is a role RAVEN cannot use on either side, or two that do not correspond
+// (RFC 9234 §4.2).
+const (
+	BGPRoleStateBoth    = "both"
+	BGPRoleStateLocal   = "local"  // the monitored router only
+	BGPRoleStateRemote  = "remote" // the neighbor only
+	BGPRoleStateNone    = "none"
+	BGPRoleStateInvalid = "invalid"
+)
+
+// BGPRoleStates lists every state of raven_bgp_role_sessions.
+var BGPRoleStates = []string{BGPRoleStateBoth, BGPRoleStateLocal, BGPRoleStateRemote, BGPRoleStateNone, BGPRoleStateInvalid}
 
 var treatAsWithdrawReasons = []string{MalformedReasonASPath, MalformedReasonAttrLength, MalformedReasonAttrFlags,
 	MalformedReasonOrigin, MalformedReasonNextHop, MalformedReasonMED, MalformedReasonLocalPref,
