@@ -330,6 +330,8 @@ the entries below.
 - A flowspec action with neither `dry_run: true` nor a `gobgp_address` crashed
   `raven serve` on its first rule. The rule is now rejected with an error in
   the log.
+- `raven flowspec toggle` prints why a rule was not toggled, not only the
+  HTTP status.
 - A route whose AS_PATH has an AS_SET had ASPA `Unverifiable` with no
   `aspa_reason`. The reason now names the segment, for example
   `not ASPA-verified: AS_PATH segment 2 is an AS_SET {64500 64501}`.
