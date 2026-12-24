@@ -433,7 +433,7 @@ PREFIX                    ROUTER     PEER                             RIB       
 |---|---|
 | `VRP` | The VRP that decided the route's ROV result, as `prefix-maxLength ASn`, or `-` when none covers it (`NotFound`). For `Valid`, the VRP that matched; for an `Invalid` route the one its `rov_reason` names (see [ROV reasons](#rov-reasons)) |
 | `ASPA PROCEDURE` | `upstream` or `downstream`: the verification procedure RAVEN used for this route |
-| `PROCEDURE SOURCE` | Where the procedure came from: `config-address` (an `aspa-peers` entry for the peer address), `config-asn` (an `aspa-peers` entry for the peer ASN; for a Loc-RIB route, for the neighbor AS in its path), `peer-group` (the `neighbor-role` of one of the peer's [peer groups](configuration.md#peer-groups)) or `default` (`aspa-default-procedure`) |
+| `PROCEDURE SOURCE` | Where the procedure came from: `config-address` (an `aspa-peers` entry for the peer address), `config-asn` (an `aspa-peers` entry for the peer ASN; for a Loc-RIB route, for the neighbor AS in its path), `peer-group` (the `neighbor-role` of one of the peer's [peer groups](configuration.md#peer-groups)), `bgp-role` (the session's BGP Roles, with [`aspa-default-procedure: auto`](configuration.md#aspa-auto)) or `default` (`aspa-default-procedure`) |
 | `FAILING HOP` | For an ASPA `Invalid`, the hop that failed, as `customer->provider`: the customer AS's ASPA record does not list that provider. `-` when no hop failed |
 | `PEER GROUPS` | The [peer groups](configuration.md#peer-groups) the route's peer matched, in config order, comma-separated; `-` for none. `raven explain` says which one supplied each setting |
 
@@ -599,7 +599,7 @@ above, from `raven routes --rib loc-rib --format json`:
 | `rov_deciding_vrp` | `{prefix, asn, max_length}`: the VRP `rov_reason` names, the `VRP` column of `--format wide`. Omitted for `not_found` |
 | `aspa` | `Valid`, `Invalid`, `Unknown` or `Unverifiable`; `NotEvaluated` with ASPA switched off for the peer, by `validation.aspa: false` or a peer group's `aspa: false` (`aspa_reason` `ASPA disabled`) |
 | `aspa_procedure` | `upstream` or `downstream` |
-| `aspa_procedure_source` | `config-address`, `config-asn`, `peer-group` or `default` |
+| `aspa_procedure_source` | `config-address`, `config-asn`, `peer-group`, `bgp-role` or `default` |
 | `aspa_reason` | Why ASPA reached its result when no hop explains it: the neighbor-AS check failed; or RAVEN did not verify the route because it is an Adj-RIB-Out route, its AS_PATH has confederation segments, an AS_SET (`not ASPA-verified: AS_PATH segment 2 is an AS_SET {64500 64501}`) or is empty, RAVEN has no ASPA data yet (`no ASPA data (no RTR v2 session)`) or ASPA is disabled (`ASPA disabled`). Omitted otherwise |
 | `aspa_failing_hop` | `{customer_asn, provider_asn}`: the hop that made ASPA `Invalid`. Omitted when no hop failed |
 | `posture` | The combined [security posture](security-postures.md) |
@@ -684,7 +684,7 @@ reason in the ROV line (see [Private origins](configuration.md#private-origins))
 and `private_origin_mode`, each a `value` and where it came `from`
 (`peer group <name>`, `validation.rov`, `validation.aspa`,
 `validation.aspa-peers address <addr>`, `validation.aspa-peers asn <n>`,
-`validation.aspa-default-procedure`, `not set`, `default`). The rov
+`the session's BGP Roles`, `validation.aspa-default-procedure`, `not set`, `default`). The rov
 check's detail has `origin_source: substituted` and
 `validated_origin_asn` for a replaced origin. RAVEN validates each route again against the current RPKI data. If the
 stored annotation differs, because revalidation after an RTR update has not
@@ -711,7 +711,7 @@ $ raven explain --prefix 145.102.136.0/22
   2 aspa  Invalid   hop_not_authorized: hop AS1199 -> AS65000: AS65000 is not among AS1199's providers
           procedure   upstream   from the default: validation.aspa-default-procedure: upstream; no aspa-peers entry for 10.0.0.1 or AS65000
           hint        no aspa-peers entry for 10.0.0.1; if it is a provider, set neighbor-role: provider
-          neighbor-AS check  not configured: only an aspa-peers entry with a neighbor-role other than rs enables it
+          neighbor-AS check  not applied: the neighbor's role is not known; a neighbor-role other than rs enables it
           received    65001 65000 1199
           verified    65000 1199   N=2
           note        leading AS65001 stripped: router's own AS, FRR BMP encoding

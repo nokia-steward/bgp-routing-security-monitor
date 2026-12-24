@@ -43,3 +43,52 @@ func (r BGPRole) String() string {
 	}
 	return ""
 }
+
+// ParseBGPRole is the role String names, RoleNone for any other string.
+func ParseBGPRole(s string) BGPRole {
+	for r := RoleProvider; r <= RoleInvalid; r++ {
+		if r.String() == s {
+			return r
+		}
+	}
+	return RoleNone
+}
+
+// Counterpart is the role of the other side of a session on which one side
+// is r: the pairs RFC 9234 §4.2 allows. RoleNone for no role or an invalid
+// one.
+func (r BGPRole) Counterpart() BGPRole {
+	switch r {
+	case RoleProvider:
+		return RoleCustomer
+	case RoleCustomer:
+		return RoleProvider
+	case RoleRS:
+		return RoleRSClient
+	case RoleRSClient:
+		return RoleRS
+	case RolePeer:
+		return RolePeer
+	}
+	return RoleNone
+}
+
+// NeighborRole is the neighbor's role on a session on which the monitored
+// router announced local and the neighbor remote, RoleNone when neither is a
+// usable role.
+//
+// The router's own role decides: it is what the operator configured there.
+// The neighbor's, which nothing then confirms, counts only when the router
+// announced none; an unusable one of the router's gives RoleNone. On an
+// Established session with both, they correspond (RFC 9234 §4.2 has the
+// router reject any other pair), so the order matters only for a router that
+// does not check them.
+func NeighborRole(local, remote BGPRole) BGPRole {
+	if local != RoleNone {
+		return local.Counterpart()
+	}
+	if remote == RoleInvalid {
+		return RoleNone
+	}
+	return remote
+}

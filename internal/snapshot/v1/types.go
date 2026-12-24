@@ -28,6 +28,7 @@ type RouteRecord struct {
 	PathID            uint32   `json:"path_id,omitempty"`
 	PeerAddr          string   `json:"peer_addr"`
 	PeerASN           uint32   `json:"peer_asn"`
+	NeighborRole      string   `json:"neighbor_role,omitempty"`
 	RouterID          string   `json:"router_id,omitempty"`
 	ASPath            []uint32 `json:"as_path,omitempty"`
 	OriginASN         uint32   `json:"origin_asn"`

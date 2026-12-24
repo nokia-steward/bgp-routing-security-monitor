@@ -609,6 +609,11 @@ func (l *Listener) processMessage(
 				"peer", pu.PerPeer.PeerAddr,
 				"local_role", roleLogValue(localRole), "remote_role", roleLogValue(remoteRole),
 			)
+		} else if localRole != types.RoleNone && remoteRole != types.RoleNone && localRole.Counterpart() != remoteRole {
+			log.Warn("BMP peer up with BGP Roles that do not correspond, which RFC 9234 has the router reject; its own role counts",
+				"peer", pu.PerPeer.PeerAddr,
+				"local_role", roleLogValue(localRole), "remote_role", roleLogValue(remoteRole),
+			)
 		}
 
 	case MsgTypePeerDown:
@@ -830,15 +835,22 @@ func peerKey(router netip.Addr, pph BMPPerPeerHeader) PeerKey {
 // RAVEN's own decoder (decodeRouteMonitoring).
 func (l *Listener) parseRoutes(rm BMPRouteMonitoring, routerAddr netip.Addr) ([]types.Route, []types.Withdrawal, malformation) {
 	// Look up, from the peer's Peer Up, the monitoring router's own AS on
-	// this session (recorded on each route) and where ADD-PATH is in effect
-	// (the decoder must know: path identifiers change the NLRI layout). A
-	// peer with no Peer Up seen is taken as without ADD-PATH.
+	// this session and the neighbor's role (both recorded on each route),
+	// and where ADD-PATH is in effect (the decoder must know: path
+	// identifiers change the NLRI layout). A peer with no Peer Up seen is
+	// taken as without ADD-PATH.
 	key := peerKey(routerAddr, rm.PerPeer)
 	l.peerMu.RLock()
 	var localASN uint32
 	var addPath AddPathState
+	var neighborRole types.BGPRole
 	if p, ok := l.peers[key]; ok {
 		localASN, addPath = p.LocalASN, p.addPath
+		if p.ASN == rm.PerPeer.PeerASN {
+			// Another AS is another peer: FRR 10.2.5 reports peers in VRFs
+			// as global, so two with one address share the entry.
+			neighborRole = p.NeighborRole()
+		}
 	}
 	l.peerMu.RUnlock()
 	// A Loc-RIB header's Peer AS is the router's own AS (RFC 9069 §4.1),
@@ -849,6 +861,9 @@ func (l *Listener) parseRoutes(rm BMPRouteMonitoring, routerAddr netip.Addr) ([]
 	}
 
 	routes, withdrawals, bad := decodeRouteMonitoring(rm, routerAddr, localASN, addPath.For(rm.PerPeer.IsAdjRIBOut()))
+	for i := range routes {
+		routes[i].NeighborRole = neighborRole
+	}
 	// The routes of one UPDATE share its AS_PATH. The confederation
 	// identifier is the origin of an empty one (a Loc-RIB path of only the
 	// router's AS counts as empty) or one with confederation segments

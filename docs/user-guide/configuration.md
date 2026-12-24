@@ -290,8 +290,8 @@ peer that sent it, highest precedence first:
 2. an `aspa-peers` entry for the peer's ASN (`config-asn`);
 3. the `neighbor-role` of the peer's [peer groups](#peer-groups)
    (`peer-group`);
-4. the neighbor's BGP Role (`bgp-role`): reserved; RAVEN reads BGP Roles
-   but does not use them for ASPA yet;
+4. with `aspa-default-procedure: auto`, the neighbor's role by the
+   session's BGP Roles (`bgp-role`);
 5. `aspa-default-procedure` (`default`).
 
 `aspa-peers` names single sessions, so it wins over a peer group, which may
@@ -389,11 +389,49 @@ RAVEN reads `aspa-peers` once at startup; restart it to apply changes.
   procedure, so map your providers in `aspa-peers`.
 - `downstream` — Verify every unmapped peer as a provider. Use this when
   most of your BMP peers are transit providers and you map the rest.
-- `auto` — Meant to take each neighbor's role from the BGP Role capability (RFC 9234). RAVEN reads the roles and shows them in [`raven peers`](cli-reference.md#raven-peers), but does not use them yet, so `auto` selects `upstream` today and RAVEN logs a WARN at startup saying so.
+- `auto` — Take the neighbor's role from the BGP Roles (RFC 9234) of its
+  session, as `neighbor-role` would give it, and `upstream` for a session
+  without any. See [BGP Roles](#aspa-auto) below.
 
 Routes verified with the default report `aspa_procedure_source: default`.
 RAVEN never runs the neighbor-AS check on them, because it does not know
 what the neighbor is.
+
+<a id="aspa-auto"></a>
+**BGP Roles with `auto`.** RAVEN reads the BGP Role that each side of a
+session announced from the session's Peer Up:
+
+| The monitored router announced | The neighbor announced | The neighbor is | Procedure | Neighbor-AS check |
+|---|---|---|---|---|
+| `customer` | `provider` or none | `provider` | `downstream` | yes |
+| `provider` | `customer` or none | `customer` | `upstream` | yes |
+| `peer` | `peer` or none | `peer` | `upstream` | yes |
+| `rs-client` | `rs` or none | `rs` | `upstream` | no |
+| `rs` | `rs-client` or none | `rs-client` | `upstream` | yes |
+| none | any role | that role | as above | as above |
+| none | none | not known | `upstream` | no |
+| `invalid` | any | not known | `upstream` | no |
+
+These routes report `aspa_procedure_source: bgp-role`. Things to know:
+
+- **Configuration wins.** An `aspa-peers` entry or a peer group's
+  `neighbor-role` still decides for its peers.
+- **A role only the neighbor announced is its own claim.** The router does
+  not check it. A neighbor that calls itself `provider` gets the
+  `downstream` procedure, which finds fewer leaks. Configure a role on your
+  router (`local-role` in FRR), or map the peer in `aspa-peers`.
+- **iBGP sessions and Loc-RIB routes have no BGP Role**, so `auto` verifies
+  them upstream. A best path learned from a provider can then be `Valid` in
+  Adj-RIB-In and `Invalid` in Loc-RIB. Map your providers with `aspa-peers`
+  `asn` entries, which cover both.
+- **The neighbor-AS check needs the neighbor's AS first in the path.** RAVEN
+  removes one leading copy of the router's own AS, no more. The check fails
+  for the routes of a session with `local-as` on FRR, which reports both its
+  ASes in front (not with `replace-as`), and for post-policy routes whose
+  import policy prepends to the AS_PATH. The same holds for a role from `aspa-peers` or a peer group.
+- **After a restart**, routes restored from a snapshot keep their neighbor's
+  role and procedure. The neighbor-AS check resumes when the router sends
+  them again, as with a peer group.
 
 **`validation.aspa-as-set-behavior`** — How to handle AS_PATHs containing AS_SET segments:
 
@@ -420,7 +458,8 @@ the settings it sets:
 **Resolution.** A peer is matched against every group, in order. Each
 setting is taken from the **first matching group that sets it**; a
 setting no matching group sets falls through to `validation.*` (and, for
-the ASPA procedure, to `aspa-default-procedure`). So two groups can each
+the ASPA procedure, to the BGP Roles with `auto`, then to
+`aspa-default-procedure`). So two groups can each
 supply part of a peer's settings:
 
 ```yaml

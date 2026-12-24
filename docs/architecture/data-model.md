@@ -66,7 +66,8 @@ RAVEN reads the BGP Role capability (RFC 9234) in both OPENs of each Peer Up: th
 
 - A capability with a length other than 1, a value above 4, or two different values in one OPEN gives the role `invalid`, and RAVEN logs a WARN. RFC 9234 gives no rule for the first two; a router rejects the third with a Role Mismatch (§4.2). The same value repeated counts once.
 - An iBGP session (peer AS equal to the local AS) has no role, even if its OPENs carry one: RFC 9234 defines roles for eBGP sessions only, and FRR refuses to configure one there. A Loc-RIB instance has none either, because its OPENs are fabricated (RFC 9069 §5.2).
-- RAVEN does not use the roles yet: the ASPA procedure still comes from `validation.aspa-peers` and `validation.aspa-default-procedure`.
+- With [`validation.aspa-default-procedure: auto`](../user-guide/configuration.md#validationaspa-default-procedure), the roles pick the ASPA procedure of the session's routes where no `aspa-peers` entry or peer group does. Each route records the neighbor's role on its session, so revalidation does not depend on the session still being up. A snapshot keeps it.
+- The neighbor's role is the counterpart of the role the monitored router announced (it announced `customer`, so the neighbor is a `provider`), or the role the neighbor announced when the router announced none. It is not known when the router's own role is `invalid`. On an Established session with both, the two agree: a router refuses any pair that does not correspond (RFC 9234 §4.2). If a router lets such a pair through, its own role counts and RAVEN logs a WARN.
 
 What BMP cannot show:
 

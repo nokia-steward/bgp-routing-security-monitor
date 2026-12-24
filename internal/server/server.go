@@ -202,9 +202,6 @@ func New(cfg *config.Config, log *slog.Logger) (*Server, error) {
 	vrpStore := store.NewVRPStore()
 	aspaStore := store.NewASPAStore() // ADD
 	table := routetable.New()
-	if cfg.Validation.ASPADefaultProcedure == "auto" {
-		log.Warn("aspa-default-procedure auto has no BGP Role source yet; routes from peers with no neighbor-role in aspa-peers or peer-groups fall back to upstream")
-	}
 	aspaSel := aspa.NewSelector(cfg.Validation.ASPADefaultProcedure, cfg.Validation.ASPAPeers)
 	engine := validation.NewEngine(vrpStore, aspaStore, aspaSel, table, log)
 	engine.SetROVEnabled(cfg.Validation.ROV)

@@ -187,7 +187,8 @@ var (
 
 	// ASPA verifications run, on ingest and on revalidation. Labels:
 	// procedure (upstream, downstream), source (default, config-address,
-	// config-asn), state (Valid, Invalid, Unknown, Unverifiable).
+	// config-asn, peer-group, bgp-role), state (Valid, Invalid, Unknown,
+	// Unverifiable).
 	ASPAValidationsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "raven_aspa_validations_total",
 		Help: "Total ASPA AS_PATH verifications, by procedure, procedure source and result.",

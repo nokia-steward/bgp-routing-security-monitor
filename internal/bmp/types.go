@@ -228,6 +228,10 @@ type Peer struct {
 	addPath AddPathState // from Peer Up
 }
 
+// NeighborRole is the neighbor's role on the session, from both sides' BGP
+// Roles (types.NeighborRole).
+func (p Peer) NeighborRole() types.BGPRole { return types.NeighborRole(p.LocalRole, p.RemoteRole) }
+
 // PeerKey uniquely identifies a BMP peer.
 type PeerKey struct {
 	RouterAddr    netip.Addr // the BMP session source (router)

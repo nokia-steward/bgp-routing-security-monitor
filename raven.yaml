@@ -39,13 +39,14 @@ validation:
   # first with ASPA); until then, or with aspa: false, every route's ASPA is
   # Unknown, with the reason.
   aspa: true
-  aspa-default-procedure: upstream  # upstream | downstream | auto (auto = upstream until BGP Role is read)
+  aspa-default-procedure: upstream  # upstream | downstream | auto (auto = from the session's BGP Roles, RFC 9234; upstream without any)
   # Per-peer ASPA procedure from the neighbor's role (what the BMP peer is to
   # the monitored router). provider -> downstream verification; customer,
   # peer, rs, rs-client -> upstream. Each entry sets exactly one of address
   # (BMP peer address) or asn; an address entry wins over an asn entry.
   # Entries other than rs also enforce the neighbor-AS check (first AS in the
-  # AS_PATH must be the peer's ASN). Unlisted peers use aspa-default-procedure.
+  # AS_PATH must be the peer's ASN). Unlisted peers use their peer group's
+  # neighbor-role, then aspa-default-procedure.
   #
   # Loc-RIB routes (BMP peer type 3, RFC 9069) have no neighbor address: their
   # procedure comes from an asn entry matching the neighbor AS, the first AS
