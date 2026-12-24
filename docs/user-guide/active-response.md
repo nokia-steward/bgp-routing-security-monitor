@@ -502,6 +502,11 @@ The JSON body has the rule's `key`, `prefix`, `origin_asn`, `peer_addr`,
 an error, or no answer within `approval_timeout` (default `10s`) rejects it.
 Rules in `dry_run` mode are sent for approval too.
 
+!!! note "Known issue"
+    `raven flowspec toggle` currently moves a rule from dry-run to live
+    without calling the approval webhook. A fix that requests approval
+    again on toggle (with `dry_run: false`) is in progress.
+
 !!! warning
     Max rules (`max_rules`) is a hard cap. When the registry is full, new
     rules are dropped and logged. Set this conservatively: a runaway
