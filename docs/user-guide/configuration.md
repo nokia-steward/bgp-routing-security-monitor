@@ -862,8 +862,8 @@ event then names every cache and the last serial.
 
 | Option | Default | Description |
 |---|---|---|
-| `gobgp_address` | `localhost:50051` | GoBGP gRPC management endpoint |
-| `dry_run` | `true` | Log rules without injecting into GoBGP |
+| `gobgp_address` | — | GoBGP gRPC management endpoint. Without one, no rule can go live |
+| `dry_run` | `false` | Log rules without injecting into GoBGP |
 | `ttl` | `1h` | Per-rule lifetime before auto-expiry |
 | `rule_action` | `drop` | Flowspec action: `drop` or `rate-limit` |
 | `max_rules` | `100` | Maximum concurrently active rules |

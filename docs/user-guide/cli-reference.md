@@ -1541,7 +1541,7 @@ Error: flowspec toggle: injection denied by approval webhook: status 403
     Live injection sends a Flowspec route to GoBGP which will propagate
     it to any configured BGP peers. Only toggle to live when you intend
     to apply the mitigation. The rule will auto-expire after the
-    configured TTL (default: 5 minutes).
+    configured TTL (default: 1 hour).
 
 ---
 
