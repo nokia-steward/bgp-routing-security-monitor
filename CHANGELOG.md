@@ -342,6 +342,9 @@ the entries below.
   the running process's environment, and the Docker flag.
 - Ingest of re-announced routes is about 13% faster.
 - Each route takes about 370 bytes less (23%), and queries by origin AS or posture are at least 5 times faster in the table.
+- The per-peer route counts (`raven.peer.routes`) no longer scan the route
+  table at each OTel export: the table keeps a count per peer, RIB and
+  posture, so an export's cost no longer grows with the number of routes.
 
 ### Fixed
 - `raven check stealthy` showed a `secured` or `path-only` route's RIB state
