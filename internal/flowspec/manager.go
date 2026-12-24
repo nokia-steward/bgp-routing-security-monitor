@@ -274,14 +274,19 @@ func (m *Manager) InjectLive(ctx context.Context, rule *FlowspecRule) error {
 	return nil
 }
 
-// approvalBody is the JSON payload sent to the approval webhook.
+// approvalBody is the JSON payload sent to the approval webhook. RouterID and
+// RIB are named as in the event webhook's payload.
 type approvalBody struct {
 	Key       string `json:"key"`
 	Prefix    string `json:"prefix"`
 	OriginASN uint32 `json:"origin_asn"`
+	RouterID  string `json:"router_id"`
 	PeerAddr  string `json:"peer_addr"`
+	RIB       string `json:"rib"`
 	Action    string `json:"action"`
-	EventID   string `json:"event_id"`
+	// DryRun is false when an approval puts the rule in GoBGP.
+	DryRun  bool   `json:"dry_run"`
+	EventID string `json:"event_id"`
 }
 
 func (m *Manager) callApprovalWebhook(ctx context.Context, rule *FlowspecRule) error {
@@ -289,8 +294,11 @@ func (m *Manager) callApprovalWebhook(ctx context.Context, rule *FlowspecRule) e
 		Key:       rule.CanonicalKey(),
 		Prefix:    rule.Prefix.String(),
 		OriginASN: rule.OriginASN,
+		RouterID:  rule.Router.String(),
 		PeerAddr:  rule.PeerAddr.String(),
+		RIB:       rule.RIB.String(),
 		Action:    string(rule.Action),
+		DryRun:    rule.DryRun,
 		EventID:   rule.EventID,
 	})
 	if err != nil {

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/netip"
 	"time"
+
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
 )
 
 // FlowspecRuleAction specifies the BGP Flowspec traffic action.
@@ -30,6 +32,10 @@ type FlowspecRule struct {
 	OriginASN uint32
 	// PeerAddr is the peer that announced the affected route.
 	PeerAddr netip.Addr
+	// Router is the monitored router that reported the route (the address of
+	// its BMP session), and RIB the RIB of that router the route is in.
+	Router netip.Addr
+	RIB    types.RIBType
 	// Action specifies the Flowspec traffic-action extended community.
 	Action FlowspecRuleAction
 	// RateLimit is the rate in bps used when Action == FlowspecActionRateLimit.
