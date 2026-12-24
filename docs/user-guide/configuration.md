@@ -415,11 +415,17 @@ session announced from the session's Peer Up:
 These routes report `aspa_procedure_source: bgp-role`. Things to know:
 
 - **Configuration wins.** An `aspa-peers` entry or a peer group's
-  `neighbor-role` still decides for its peers.
+  `neighbor-role` still decides for its peers. When it differs from the BGP
+  Roles, one of the two is wrong: RAVEN logs a WARN once per session, shows
+  the peer in [`raven peers`](cli-reference.md#the-role-mismatch-column) and
+  counts it in
+  [`raven_bgp_role_mismatch`](observability.md#bgp-roles). It does so with
+  every `aspa-default-procedure`, not only `auto`.
 - **A role only the neighbor announced is its own claim.** The router does
   not check it. A neighbor that calls itself `provider` gets the
   `downstream` procedure, which finds fewer leaks. Configure a role on your
   router (`local-role` in FRR), or map the peer in `aspa-peers`.
+  `raven_bgp_role_sessions{state="remote"}` counts these sessions.
 - **iBGP sessions and Loc-RIB routes have no BGP Role**, so `auto` verifies
   them upstream. A best path learned from a provider can then be `Valid` in
   Adj-RIB-In and `Invalid` in Loc-RIB. Map your providers with `aspa-peers`

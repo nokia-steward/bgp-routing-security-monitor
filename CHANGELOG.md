@@ -196,6 +196,8 @@ the entries below.
 - BGP Roles (RFC 9234): RAVEN reads the role each side of a BGP session announced in its OPEN, from the BMP Peer Up, and shows it in `raven peers`, in `/api/v1/peers` (`local_role`, `remote_role`) and in the `BMP peer up` log line.
 - ASPA procedure from BGP Roles, with `validation.aspa-default-procedure: auto` ([#153](https://github.com/nokia-steward/bgp-routing-security-monitor/issues/153)):
   - **Procedure:** where no `aspa-peers` entry or peer group gives a peer's `neighbor-role`, its session's BGP Roles do: `downstream` for a provider, `upstream` for a customer, peer, route server client or route server (without the neighbor-AS check), and for a session without roles. The monitored router's own role decides when it announced one, else the neighbor's. iBGP sessions and Loc-RIB routes have no BGP Role. `raven explain` says which applied. See [`auto`](docs/user-guide/configuration.md#aspa-auto).
+  - **Mismatch:** when the configured `neighbor-role` of a peer is not the one its BGP Roles give, whatever the default procedure, RAVEN logs a WARN once per session, `raven peers` has a `ROLE MISMATCH` column and `/api/v1/peers` a `role_mismatch` object. The configured role still applies.
+  - **Metrics:** gauges `raven_bgp_role_sessions{router,state}` and `raven_bgp_role_mismatch{router,configured,negotiated}`.
   - **Snapshots:** routes keep their neighbor's role (`neighbor_role`), so routes restored after a restart keep the procedure it gives; the neighbor-AS check resumes once the router sends them again. The snapshot format version does not change: older snapshots still load, without roles.
 - Posture `not-evaluated`: ROV was not run (the ROV state
   [`NotEvaluated`](#changed), with `validation.rov: false`) and ASPA found

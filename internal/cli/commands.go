@@ -212,12 +212,53 @@ type peerRow struct {
 	RouterID          string            `json:"router_id"`
 	LocalRole         string            `json:"local_role"`
 	RemoteRole        string            `json:"remote_role"`
+	RoleMismatch      *roleMismatch     `json:"role_mismatch"`
 	State             string            `json:"state"`
 	RouteCount        uint64            `json:"route_count"` // default view: Adj-RIB-In pre-policy, or Loc-RIB
 	RoutesByRIB       map[string]uint64 `json:"routes_by_rib"`
 	UpSince           string            `json:"up_since"`
 	MalformedInput    bool              `json:"malformed_input"`
 	MalformedReason   string            `json:"malformed_reason"`
+}
+
+// roleMismatch is a peer's configured neighbor-role and the different one its
+// BGP Roles give.
+type roleMismatch struct {
+	Configured string `json:"configured"`
+	Source     string `json:"source"`
+	PeerGroup  string `json:"peer_group"`
+	Negotiated string `json:"negotiated"`
+}
+
+// anyMismatch reports whether any peer has a role mismatch: only then does
+// peers show a ROLE MISMATCH column, with "-" for the other peers.
+func anyMismatch(rows []peerRow) bool {
+	for _, p := range rows {
+		if p.RoleMismatch != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func mismatchHeader(show bool) string {
+	if show {
+		return "\tROLE MISMATCH"
+	}
+	return ""
+}
+
+func (p peerRow) mismatchCell(show bool) string {
+	switch m := p.RoleMismatch; {
+	case !show:
+		return ""
+	case m == nil:
+		return "\t-"
+	case m.PeerGroup != "":
+		return fmt.Sprintf("\tconfigured %s (peer group %s), negotiated %s", m.Configured, m.PeerGroup, m.Negotiated)
+	default:
+		return fmt.Sprintf("\tconfigured %s (%s), negotiated %s", m.Configured, m.Source, m.Negotiated)
+	}
 }
 
 // anyMalformed reports whether any peer is marked for malformed input: only
@@ -358,11 +399,13 @@ var peersCmd = &cobra.Command{
 		out := anyOutbound(peers)
 		bad := anyMalformed(peers)
 		roles := anyRole(peers)
-		fmt.Fprintf(tw, "ROUTER\tVRF\tPEER\tTYPE\tASN\tROUTER ID%s\tSTATE\tROUTES%s\tUP SINCE%s\n", roleHeader(roles), outHeader(out), malformedHeader(bad))
+		mismatch := anyMismatch(peers)
+		fmt.Fprintf(tw, "ROUTER\tVRF\tPEER\tTYPE\tASN\tROUTER ID%s\tSTATE\tROUTES%s\tUP SINCE%s%s\n",
+			roleHeader(roles), outHeader(out), mismatchHeader(mismatch), malformedHeader(bad))
 		for _, p := range peers {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s%s\t%s\t%d%s\t%s%s\n",
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s%s\t%s\t%d%s\t%s%s%s\n",
 				p.router(), p.vrf(), p.peer(), p.PeerType, p.ASN, p.RouterID, p.roleCells(roles), p.State, p.RouteCount, p.outCell(out), p.UpSince,
-				p.malformedCell(bad))
+				p.mismatchCell(mismatch), p.malformedCell(bad))
 		}
 		tw.Flush()
 		return nil

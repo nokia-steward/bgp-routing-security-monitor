@@ -165,6 +165,33 @@ RAVEN restarted.
     `peer_distinguisher` to the grouping to keep them apart. Recording rules
     that match on the exact label set need updating.
 
+<a id="bgp-roles"></a>
+**BGP Roles:**
+
+```text
+raven_bgp_role_sessions{router="edge1", state="both"}                      # eBGP sessions up, by who announced a BGP Role
+raven_bgp_role_mismatch{router="edge1", configured="customer", negotiated="provider"}  # Sessions up with another role than configured
+```
+
+`raven_bgp_role_sessions` counts the eBGP sessions that are up, by the BGP
+Roles (RFC 9234) in their Peer Up. `state` is `both`, `local` (only the
+monitored router announced one), `remote` (only the neighbor did, so nothing
+confirms it), `none`, or `invalid` (a role RAVEN cannot use, or two that do
+not correspond). With
+[`aspa-default-procedure: auto`](configuration.md#aspa-auto), it shows how
+many sessions `auto` has a role for.
+
+`raven_bgp_role_mismatch` counts the sessions that are up whose configured
+`neighbor-role` is not the one their BGP Roles give. A series appears with
+its first mismatch. The peers are in the log and in
+[`raven peers`](cli-reference.md#the-role-mismatch-column). To alert on it:
+
+```promql
+sum by (router, configured, negotiated) (raven_bgp_role_mismatch) > 0
+```
+
+Both refresh every 15 seconds and go back to 0 when the sessions end.
+
 **RTR cache health:**
 
 ```text

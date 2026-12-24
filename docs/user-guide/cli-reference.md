@@ -236,6 +236,18 @@ border  global  172.31.94.41  global   64504  10.255.0.4  customer    provider  
 
 A role is `provider`, `rs`, `rs-client`, `customer`, `peer`, or `invalid` for a capability RAVEN cannot use. iBGP sessions and Loc-RIB instances have no role. The API's `/api/v1/peers` output carries them as `local_role` and `remote_role`, omitted for a side with no role. See [BGP Roles](../architecture/data-model.md#bgp-roles).
 
+### The ROLE MISMATCH column
+
+When the `neighbor-role` configured for a peer, in [`aspa-peers`](configuration.md#validationaspa-peers) or a [peer group](configuration.md#peer-groups), is not the one its session's BGP Roles give, `raven peers` adds a `ROLE MISMATCH` column, with `-` for the other peers:
+
+```text
+ROUTER  VRF     PEER      TYPE    ASN    ROUTER ID   LOCAL ROLE  REMOTE ROLE  STATE  ROUTES  UP SINCE              ROLE MISMATCH
+edge10  global  10.1.1.2  global  64501  10.254.0.1  customer    provider     up     1       2026-12-24T18:03:02Z  -
+edge10  global  10.1.8.2  global  64508  10.254.0.8  customer    provider     up     1       2026-12-24T18:03:02Z  configured customer (config-asn), negotiated provider
+```
+
+ASPA verification uses the configured role, so a wrong one gives wrong results: here a provider's ordinary routes read as leaks. In `/api/v1/peers` the peer has a `role_mismatch` object with `configured`, `source` (`config-address`, `config-asn` or `peer-group`), `peer_group` (the group's name, for `peer-group` only) and `negotiated`.
+
 ### The MALFORMED column
 
 When a peer has sent a malformed UPDATE that RFC 7606 answers with a

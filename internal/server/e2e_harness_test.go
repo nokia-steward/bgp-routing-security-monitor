@@ -56,8 +56,9 @@ type e2eConfig struct {
 	bulkThreshold int
 	// cache, if set, adjusts the fake RTR cache's config.
 	cache func(*rtrtest.ServerConfig)
-	// config, if set, adjusts serve's config.
+	// config, if set, adjusts serve's config; log, if set, gets its log.
 	config func(*config.Config)
+	log    io.Writer
 	// snapshotDir, if set, turns persistence on with that directory (stale
 	// eviction an hour away).
 	snapshotDir string
@@ -176,7 +177,10 @@ func startE2E(t *testing.T, ec e2eConfig) *e2e {
 	if ec.config != nil {
 		ec.config(cfg)
 	}
-	s, err := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if ec.log == nil {
+		ec.log = io.Discard
+	}
+	s, err := New(cfg, slog.New(slog.NewTextHandler(ec.log, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
