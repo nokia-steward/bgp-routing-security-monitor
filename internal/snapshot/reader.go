@@ -163,6 +163,7 @@ func recordToRoute(rec snapshotv1.RouteRecord) (*types.Route, error) {
 		PathID:            rec.PathID,
 		PeerAddr:          peerAddr,
 		PeerASN:           rec.PeerASN,
+		NeighborRole:      types.ParseBGPRole(rec.NeighborRole),
 		LocalASN:          localASN,
 		RouterID:          routerID,
 		ASPath:            rec.ASPath,

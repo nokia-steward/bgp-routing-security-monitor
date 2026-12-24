@@ -334,7 +334,7 @@ route: on ingest and again on every revalidation pass. Labels:
 | Label | Values |
 |---|---|
 | `procedure` | `upstream`, `downstream` |
-| `source` | `default`, `config-address`, `config-asn`, `peer-group`: where the procedure came from (see [`validation.aspa-peers`](configuration.md#validationaspa-peers) and [peer groups](configuration.md#peer-groups)) |
+| `source` | `default`, `config-address`, `config-asn`, `peer-group`, `bgp-role`: where the procedure came from (see [`validation.aspa-peers`](configuration.md#validationaspa-peers), [peer groups](configuration.md#peer-groups) and [`auto`](configuration.md#aspa-auto)) |
 | `state` | `Valid`, `Invalid`, `Unknown`, `Unverifiable` |
 
 Use it to confirm your `aspa-peers` mapping took effect, and to see which
@@ -348,7 +348,7 @@ or with ASPA switched off for its peer (`validation.aspa: false` or a peer
 group's `aspa: false`; see
 [ASPA without ASPA data](../architecture/validation-engine.md#aspa-without-aspa-data)).
 Loc-RIB routes are counted with `source="config-asn"`, `source="peer-group"`
-or `source="default"`, never `config-address`. Because revalidation
+or `source="default"`, never `config-address` or `bgp-role`. Because revalidation
 counts too, read the rate, not the absolute value:
 
 ```promql

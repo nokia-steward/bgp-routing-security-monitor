@@ -29,9 +29,8 @@ type Engine struct {
 
 	// aspaCount holds raven_aspa_validations_total's series, indexed by
 	// procedure, source and state, resolved once so counting allocates
-	// nothing. The NotEvaluated entries are nil: no verification ran. The
-	// bgp-role source is not counted: nothing selects it yet.
-	aspaCount [2][4][5]prometheus.Counter
+	// nothing. The NotEvaluated entries are nil: no verification ran.
+	aspaCount [2][5][5]prometheus.Counter
 
 	// Whether ROV and ASPA run for a route is two facts, each with one
 	// owner, never folded into one another:
@@ -369,8 +368,9 @@ func (e *Engine) traceROV(route *types.Route, p peergroup.Profile, tr *Trace) ty
 // aspa-default-procedure. The neighbor-AS check does not apply.
 //
 // A peer group's neighbor-role does not apply to an iBGP peer (its AS is
-// the router's own), and does not enable the neighbor-AS check while the
-// router's AS is not known; an aspa-peers entry applies in both cases. For a best path learned over iBGP the first AS is the
+// the router's own), which has no BGP Role either. Neither enables the
+// neighbor-AS check while the router's AS is not known. An aspa-peers entry
+// applies in both cases. For a best path learned over iBGP the first AS is the
 // neighbor of the border router that learned it, not of this router; the
 // procedure is chosen for that AS all the same.
 func (e *Engine) selection(route, v *types.Route, p peergroup.Profile) aspa.Selection {
@@ -382,11 +382,11 @@ func (e *Engine) selection(route, v *types.Route, p peergroup.Profile) aspa.Sele
 			// check would fail every route. An aspa-peers entry still applies.
 			g = aspa.Group{}
 		}
-		sel := e.aspaSelector.Select(g, route.PeerAddr, route.PeerASN)
-		if route.LocalASN == 0 && sel.Source == types.ASPASourcePeerGroup {
+		sel := e.aspaSelector.Select(g, route.NeighborRole, route.PeerAddr, route.PeerASN)
+		if route.LocalASN == 0 && (sel.Source == types.ASPASourcePeerGroup || sel.Source == types.ASPASourceBGPRole) {
 			// The router's AS is not known (a route restored from a
 			// snapshot, a Peer Up without a readable OPEN), so an iBGP peer
-			// cannot be told apart: keep the group's procedure, but not the
+			// cannot be told apart: keep the role's procedure, but not the
 			// neighbor-AS check, which would fail every iBGP route.
 			sel.NeighborCheck = false
 		}

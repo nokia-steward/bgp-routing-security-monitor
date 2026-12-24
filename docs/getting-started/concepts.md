@@ -191,19 +191,22 @@ from, in this order:
 1. A [`validation.aspa-peers`](../user-guide/configuration.md#validationaspa-peers)
    entry for the peer's address.
 2. A `validation.aspa-peers` entry for the peer's ASN.
-3. [`validation.aspa-default-procedure`](../user-guide/configuration.md#validationaspa-default-procedure).
+3. The `neighbor-role` of the peer's [peer groups](../user-guide/configuration.md#peer-groups).
+4. With `validation.aspa-default-procedure: auto`, the session's BGP Roles (RFC 9234).
+5. [`validation.aspa-default-procedure`](../user-guide/configuration.md#validationaspa-default-procedure).
 
-An `aspa-peers` entry names the neighbor's role: `provider` selects downstream; `customer`, `peer`, `rs` and `rs-client` select upstream. The default procedure `auto` falls back to upstream today: RAVEN reads the BGP Role capability (RFC 9234) of each session and shows it in [`raven peers`](../user-guide/cli-reference.md#raven-peers), but does not use it to pick the procedure yet. Every route reports the procedure it got and where it came from in `aspa_procedure` and `aspa_procedure_source`; see [`raven routes --format wide`](../user-guide/cli-reference.md#raven-routes).
+An `aspa-peers` entry, a peer group and a BGP Role each give the neighbor's role: `provider` selects downstream; `customer`, `peer`, `rs` and `rs-client` select upstream. `auto` selects upstream for a session without BGP Roles. Every route reports the procedure it got and where it came from in `aspa_procedure` and `aspa_procedure_source`; see [`raven routes --format wide`](../user-guide/cli-reference.md#raven-routes).
 
 A Loc-RIB route has no BMP peer to match: it is the router's best path,
 whichever neighbor it came from. RAVEN takes the neighbor AS from the
 route's AS_PATH instead and picks the procedure from an `aspa-peers` `asn`
-entry for it, then the default; see
+entry for it, then a peer group, then the default. BGP Roles never apply; see
 [ASPA on Loc-RIB routes](../user-guide/loc-rib.md#aspa-on-loc-rib-routes).
 
 ### The neighbor-AS check
 
-When a peer's role comes from an `aspa-peers` entry, RAVEN also runs the
+When RAVEN knows a peer's role, from an `aspa-peers` entry, a peer group or
+the session's BGP Roles, it also runs the
 draft's neighbor-AS check (§5.4 and §5.5, step 2): the first AS in the
 AS_PATH must be the peer's own ASN. A route that fails it is `Invalid` with
 `aspa_reason` set, for example:
