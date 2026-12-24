@@ -49,6 +49,10 @@ the entries below.
   most from `Invalid` to `Valid` or `Unknown`, and with them posture, from
   path-suspect to secured, origin-only or unverified: RAVEN no longer
   verifies the router's own AS that FRR puts first (see Fixed).
+- With an `approval_webhook`, `raven flowspec toggle` now asks for approval
+  before a dry-run rule goes live, so the endpoint gets a second request for
+  the same `key`, with `dry_run: false`. A rule whose toggle is not approved
+  stays in dry-run (see Fixed).
 - `raven_routes_total` and `raven_route_table_size` have a `vrf` label
   (configured VRF names, `global`, `unnamed`). Dashboards and alerts that
   read raw series, without `sum`, now see one series per VRF: aggregate with
@@ -316,6 +320,14 @@ the entries below.
   Each peer instance is now its own entry, with `vrf`,
   `peer_distinguisher` and `peer_type`.
 - The docs describe the body, the answers and the `approval_timeout` of the flowspec approval webhook as they are.
+- `raven flowspec toggle` took a dry-run rule live without asking the approval
+  webhook. It now asks, and the rule stays in dry-run unless it is approved.
+- A rule toggled live while it waited for its first approval stayed in GoBGP
+  for good if that approval was then refused: it was no longer in the registry
+  to expire. A rule that waits for an approval can no longer be toggled.
+- A flowspec action with neither `dry_run: true` nor a `gobgp_address` crashed
+  `raven serve` on its first rule. The rule is now rejected with an error in
+  the log.
 - A route whose AS_PATH has an AS_SET had ASPA `Unverifiable` with no
   `aspa_reason`. The reason now names the segment, for example
   `not ASPA-verified: AS_PATH segment 2 is an AS_SET {64500 64501}`.

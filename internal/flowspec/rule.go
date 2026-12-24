@@ -46,7 +46,8 @@ type FlowspecRule struct {
 	TTL time.Duration
 	// EventID is the ID of the event that triggered this rule.
 	EventID string
-	// DryRun marks rules that should be logged but not sent to GoBGP.
+	// DryRun marks rules that should be logged but not sent to GoBGP. In the
+	// registry it is false only once GoBGP has the rule.
 	DryRun bool
 }
 

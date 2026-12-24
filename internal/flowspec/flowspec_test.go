@@ -102,13 +102,6 @@ func TestManager_DryRun(t *testing.T) {
 	if !active[0].DryRun {
 		t.Error("rule.DryRun: got false, want true (manager is in dry-run mode)")
 	}
-
-	if _, ok := m.SetDryRun(rule.CanonicalKey(), false); !ok {
-		t.Fatal("SetDryRun: rule not found")
-	}
-	if got := m.GetRule(rule.CanonicalKey()); got == nil || got.DryRun {
-		t.Error("rule.DryRun: got true, want false after SetDryRun(false)")
-	}
 }
 
 func TestManager_MaxRules(t *testing.T) {
@@ -167,7 +160,7 @@ func TestManager_Reaper(t *testing.T) {
 	}
 }
 
-func TestManager_SetDryRun(t *testing.T) {
+func TestManager_Toggle_NilClient(t *testing.T) {
 	m := dryRunManager(t, 100)
 	ctx := context.Background()
 	rule := makeRule("10.0.0.0/8", FlowspecActionDrop, time.Hour)
@@ -176,38 +169,18 @@ func TestManager_SetDryRun(t *testing.T) {
 		t.Fatalf("Inject: %v", err)
 	}
 
-	updated, ok := m.SetDryRun(rule.CanonicalKey(), false)
-	if !ok {
-		t.Fatal("SetDryRun: rule not found")
+	if _, err := m.Toggle(ctx, rule.CanonicalKey()); !errors.Is(err, ErrNilClient) {
+		t.Errorf("Toggle on dry-run manager: got %v, want ErrNilClient", err)
 	}
-	if updated.DryRun {
-		t.Error("DryRun should be false after SetDryRun(false)")
-	}
-
-	got := m.GetRule(rule.CanonicalKey())
-	if got == nil || got.DryRun {
-		t.Error("GetRule: DryRun should be false after update")
-	}
-}
-
-func TestManager_InjectLive_NilClient(t *testing.T) {
-	m := dryRunManager(t, 100)
-	ctx := context.Background()
-	rule := makeRule("10.0.0.0/8", FlowspecActionDrop, time.Hour)
-
-	if err := m.Inject(ctx, rule); err != nil {
-		t.Fatalf("Inject: %v", err)
-	}
-
-	if err := m.InjectLive(ctx, rule); !errors.Is(err, ErrNilClient) {
-		t.Errorf("InjectLive on dry-run manager: got %v, want ErrNilClient", err)
+	if got := m.GetRule(rule.CanonicalKey()); got == nil || !got.DryRun {
+		t.Errorf("rule after the failed toggle: %+v, want it still in dry-run", got)
 	}
 }
 
 func TestManager_DryRun_WithAddress(t *testing.T) {
 	// grpc.NewClient is lazy, so a non-listening port does not error at dial
 	// time. The Manager should create the client even though DryRun=true, so
-	// that flipping DryRun off later allows InjectLive to reach gRPC.
+	// that toggling a rule live later reaches gRPC.
 	m, err := NewManager(ManagerConfig{
 		DryRun:         true,
 		GoBGPAddress:   "localhost:19999",
@@ -232,20 +205,16 @@ func TestManager_DryRun_WithAddress(t *testing.T) {
 		t.Error("rule.DryRun: got false, want true")
 	}
 
-	if _, ok := m.SetDryRun(rule.CanonicalKey(), false); !ok {
-		t.Fatal("SetDryRun: rule not found")
-	}
-
 	// Port 19999 is not listening, so AddPath must fail with a gRPC error
 	// rather than ErrNilClient — the client exists, the server doesn't.
 	liveCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	err = m.InjectLive(liveCtx, rule)
+	_, err = m.Toggle(liveCtx, rule.CanonicalKey())
 	if err == nil {
-		t.Fatal("InjectLive: got nil, want gRPC connection error")
+		t.Fatal("Toggle: got nil, want gRPC connection error")
 	}
 	if errors.Is(err, ErrNilClient) {
-		t.Errorf("InjectLive: got ErrNilClient, want gRPC connection error")
+		t.Errorf("Toggle: got ErrNilClient, want gRPC connection error")
 	}
 }
 
