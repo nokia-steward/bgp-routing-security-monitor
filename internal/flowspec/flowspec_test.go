@@ -142,7 +142,7 @@ func TestManager_Reaper(t *testing.T) {
 	m := dryRunManager(t, 100)
 	ctx := context.Background()
 
-	rule := makeRule("10.0.0.0/8", FlowspecActionDrop, 10*time.Millisecond)
+	rule := makeRule("10.0.0.0/8", FlowspecActionDrop, time.Hour)
 	if err := m.Inject(ctx, rule); err != nil {
 		t.Fatalf("Inject: %v", err)
 	}
@@ -150,7 +150,7 @@ func TestManager_Reaper(t *testing.T) {
 		t.Fatal("rule should be active before TTL expires")
 	}
 
-	time.Sleep(20 * time.Millisecond)
+	expire(m, rule.CanonicalKey())
 
 	// Call reaper tick directly without waiting for the Run loop.
 	m.runReaperTick(ctx)

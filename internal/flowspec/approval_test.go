@@ -147,14 +147,15 @@ func TestApprovalBody(t *testing.T) {
 // webhook's URL, which may contain a token.
 func TestNotApproved(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		answer http.HandlerFunc
-		reason string
+		name    string
+		answer  http.HandlerFunc
+		timeout time.Duration // 0: the default, long enough for a slow machine
+		reason  string
 	}{
-		{"refused", answerStatus(http.StatusForbidden), "status 403"},
-		{"server error", answerStatus(http.StatusInternalServerError), "status 500"},
-		{"no answer", noAnswer, "no answer within 50ms"},
-		{"broken connection", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, "EOF"},
+		{"refused", answerStatus(http.StatusForbidden), 0, "status 403"},
+		{"server error", answerStatus(http.StatusInternalServerError), 0, "status 500"},
+		{"no answer", noAnswer, 50 * time.Millisecond, "no answer within 50ms"},
+		{"broken connection", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, 0, "EOF"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			check := func(err error) {
@@ -166,7 +167,7 @@ func TestNotApproved(t *testing.T) {
 					t.Errorf("error %q shows the webhook's URL", err)
 				}
 			}
-			m, g := approvalManager(t, ManagerConfig{ApprovalTimeout: 50 * time.Millisecond}, tc.answer)
+			m, g := approvalManager(t, ManagerConfig{ApprovalTimeout: tc.timeout}, tc.answer)
 
 			check(m.Inject(context.Background(), locRIBRule()))
 			if rules := m.ActiveRules(); len(rules) != 0 {
@@ -197,6 +198,15 @@ func settled(m *Manager, dryRun bool) (key string) {
 	m.registry.Add(r)
 	m.registry.Settle(r.CanonicalKey(), dryRun)
 	return r.CanonicalKey()
+}
+
+// expire makes the rule under key in m's registry an expired one. Tests do not
+// wait for a short TTL: on a slow machine, it ends too early.
+func expire(m *Manager, key string) {
+	m.registry.mu.Lock()
+	defer m.registry.mu.Unlock()
+	r := &m.registry.rules[key].rule
+	r.InsertedAt = time.Now().Add(-2 * r.TTL)
 }
 
 // Withdrawing a live rule needs no approval, whatever state the approver is in.
@@ -255,7 +265,7 @@ func TestRuleExpiresWhileWaitingForApproval(t *testing.T) {
 		<-approve
 	})
 	rule := locRIBRule()
-	rule.TTL = 20 * time.Millisecond
+	rule.TTL = time.Second // long enough to ask for the approval first
 	done := make(chan error, 1)
 	m.registry.Add(rule)
 	m.registry.Settle(rule.CanonicalKey(), true)
@@ -263,7 +273,11 @@ func TestRuleExpiresWhileWaitingForApproval(t *testing.T) {
 		_, err := m.Toggle(context.Background(), rule.CanonicalKey())
 		done <- err
 	}()
-	<-asked
+	select {
+	case <-asked:
+	case err := <-done:
+		t.Fatalf("toggle: %v before the approval was asked for", err)
+	}
 	for !rule.Expired() {
 		time.Sleep(time.Millisecond)
 	}
@@ -287,11 +301,9 @@ func TestToggleExpiredRule(t *testing.T) {
 	m, g := approvalManager(t, ManagerConfig{}, func(http.ResponseWriter, *http.Request) {
 		t.Error("the approval webhook was called")
 	})
-	rule := locRIBRule()
-	rule.InsertedAt = time.Now().Add(-2 * rule.TTL)
-	m.registry.Add(rule)
-	m.registry.Settle(rule.CanonicalKey(), true)
-	if _, err := m.Toggle(context.Background(), rule.CanonicalKey()); !errors.Is(err, ErrExpired) {
+	key := settled(m, true)
+	expire(m, key)
+	if _, err := m.Toggle(context.Background(), key); !errors.Is(err, ErrExpired) {
 		t.Errorf("toggle: %v, want ErrExpired", err)
 	}
 	g.check(t, 0, 0)
@@ -410,18 +422,13 @@ func TestFailedInjectionIsWithdrawn(t *testing.T) {
 func TestReaperWithdrawsDryRunRule(t *testing.T) {
 	m, g := approvalManager(t, ManagerConfig{}, answerStatus(http.StatusOK))
 	g.err = errors.New("connection lost")
-	rule := locRIBRule()
-	rule.TTL = 50 * time.Millisecond
-	m.registry.Add(rule)
-	m.registry.Settle(rule.CanonicalKey(), true)
-	if _, err := m.Toggle(context.Background(), rule.CanonicalKey()); !errors.Is(err, g.err) {
+	key := settled(m, true)
+	if _, err := m.Toggle(context.Background(), key); !errors.Is(err, g.err) {
 		t.Errorf("toggle: %v, want GoBGP's error", err)
 	}
 	g.check(t, 1, 1)
 	g.err = nil
-	for !rule.Expired() {
-		time.Sleep(time.Millisecond)
-	}
+	expire(m, key)
 	m.runReaperTick(context.Background())
 	g.check(t, 1, 2)
 }
@@ -459,18 +466,15 @@ func TestToggleGoBGPError(t *testing.T) {
 	}
 }
 
-// expiredLiveRule injects a rule and waits for it to expire. The reaper has
-// not seen it yet, so it is still in GoBGP.
+// expiredLiveRule injects a rule and makes it expire. The reaper has not seen
+// it yet, so it is still in GoBGP.
 func expiredLiveRule(t *testing.T, m *Manager) *FlowspecRule {
 	t.Helper()
 	r := locRIBRule()
-	r.TTL = 20 * time.Millisecond
 	if err := m.Inject(context.Background(), r); err != nil {
 		t.Fatal(err)
 	}
-	for !r.Expired() {
-		time.Sleep(time.Millisecond)
-	}
+	expire(m, r.CanonicalKey())
 	return r
 }
 
