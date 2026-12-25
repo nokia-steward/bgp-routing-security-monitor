@@ -1556,6 +1556,11 @@ Toggle a Flowspec rule between dry-run and live GoBGP injection. When
 toggled to live, RAVEN calls GoBGP's AddPath API to inject the rule.
 Toggle again to withdraw and return to dry-run.
 
+If the rule's action has an [approval
+webhook](active-response.md#approval-webhook), going live waits for its
+approval, for up to `approval_timeout`. If it is rejected, or if you interrupt
+the command, the rule stays in dry-run. Returning to dry-run needs no approval.
+
 ```bash
 raven flowspec toggle "192.0.2.0/24|drop"
 ```
@@ -1583,11 +1588,17 @@ Rule: 192.0.2.0/24|drop
 Dry-run: LIVE → yes (withdrawn from GoBGP)
 ```
 
+**Example — approval rejected:**
+
+```text
+Error: flowspec toggle: injection denied by approval webhook: status 403
+```
+
 !!! warning
     Live injection sends a Flowspec route to GoBGP which will propagate
     it to any configured BGP peers. Only toggle to live when you intend
     to apply the mitigation. The rule will auto-expire after the
-    configured TTL (default: 5 minutes).
+    configured TTL (default: 1 hour).
 
 ---
 

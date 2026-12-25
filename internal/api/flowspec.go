@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -71,6 +72,8 @@ func (h *FlowspecHandler) handleList(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleRuleOp handles POST /api/v1/flowspec/rules/<encoded-key>/toggle-dryrun.
+// To take a rule live it waits for the approval webhook, if one is configured;
+// a client that goes away meanwhile cancels the toggle.
 func (h *FlowspecHandler) handleRuleOp(w http.ResponseWriter, r *http.Request) {
 	rawPath := r.URL.RawPath
 	if rawPath == "" {
@@ -104,38 +107,24 @@ func (h *FlowspecHandler) handleRuleOp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rule := targetMgr.GetRule(key)
-	if rule == nil {
-		httpError(w, fmt.Errorf("rule not found: %s", key), http.StatusNotFound)
+	rule, err := targetMgr.Toggle(r.Context(), key)
+	if err != nil {
+		httpError(w, err, toggleErrorStatus(err))
 		return
 	}
+	writeJSON(w, fsRuleToResponse(rule))
+}
 
-	if rule.DryRun {
-		// dry-run → live: update flag then inject into GoBGP.
-		updated, ok := targetMgr.SetDryRun(key, false)
-		if !ok {
-			httpError(w, fmt.Errorf("rule disappeared: %s", key), http.StatusNotFound)
-			return
-		}
-		if err := targetMgr.InjectLive(r.Context(), updated); err != nil {
-			targetMgr.SetDryRun(key, true) // revert on failure
-			httpError(w, err, http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, fsRuleToResponse(updated))
-	} else {
-		// live → dry-run: withdraw from GoBGP first (while rule.DryRun is
-		// still false), then mark the registry entry as dry-run so the rule
-		// remains visible and is reversible.
-		if err := targetMgr.Withdraw(r.Context(), key); err != nil {
-			httpError(w, err, http.StatusInternalServerError)
-			return
-		}
-		updated, ok := targetMgr.SetDryRun(key, true)
-		if !ok {
-			httpError(w, fmt.Errorf("rule disappeared: %s", key), http.StatusNotFound)
-			return
-		}
-		writeJSON(w, fsRuleToResponse(updated))
+// toggleErrorStatus is the HTTP status for an error of flowspec.Manager.Toggle.
+func toggleErrorStatus(err error) int {
+	switch {
+	case errors.Is(err, flowspec.ErrNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, flowspec.ErrApprovalDenied):
+		return http.StatusForbidden
+	case errors.Is(err, flowspec.ErrBusy), errors.Is(err, flowspec.ErrExpired):
+		return http.StatusConflict
+	default:
+		return http.StatusInternalServerError
 	}
 }
