@@ -282,6 +282,39 @@ func TestRuleExpiresWhileWaitingForApproval(t *testing.T) {
 	}
 }
 
+// Nobody is asked to approve a rule that has already expired.
+func TestToggleExpiredRule(t *testing.T) {
+	m, g := approvalManager(t, ManagerConfig{}, func(http.ResponseWriter, *http.Request) {
+		t.Error("the approval webhook was called")
+	})
+	rule := locRIBRule()
+	rule.InsertedAt = time.Now().Add(-2 * rule.TTL)
+	m.registry.Add(rule)
+	m.registry.Settle(rule.CanonicalKey(), true)
+	if _, err := m.Toggle(context.Background(), rule.CanonicalKey()); !errors.Is(err, ErrExpired) {
+		t.Errorf("toggle: %v, want ErrExpired", err)
+	}
+	g.check(t, 0, 0)
+}
+
+// An address that is not set is sent empty, not as "invalid IP".
+func TestApprovalBodyWithoutAddresses(t *testing.T) {
+	var body map[string]any
+	m, _ := approvalManager(t, ManagerConfig{DryRun: true}, func(_ http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+	})
+	rule := locRIBRule()
+	rule.Router, rule.PeerAddr = netip.Addr{}, netip.Addr{}
+	if err := m.Inject(context.Background(), rule); err != nil {
+		t.Fatal(err)
+	}
+	if body["router_id"] != "" || body["peer_addr"] != "" {
+		t.Errorf("router_id %q, peer_addr %q, want both empty", body["router_id"], body["peer_addr"])
+	}
+}
+
 // A client that goes away while its toggle waits cancels it.
 func TestToggleCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

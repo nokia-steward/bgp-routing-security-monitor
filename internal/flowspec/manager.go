@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sync"
 	"time"
@@ -34,8 +35,9 @@ var (
 	// ErrBusy is returned when a rule is toggled while it waits for approval,
 	// or while another toggle of it is in progress.
 	ErrBusy = errors.New("flowspec: rule is waiting for approval or already being toggled")
-	// ErrExpired is returned when a rule expired while it waited for approval.
-	ErrExpired = errors.New("flowspec: rule expired before it was approved")
+	// ErrExpired is returned when a rule expired before it could go live, be it
+	// before its approval was asked for or while it waited for it.
+	ErrExpired = errors.New("flowspec: rule has expired")
 )
 
 // gobgpTimeout bounds a GoBGP call that no longer follows its caller's context.
@@ -210,6 +212,10 @@ func (m *Manager) goLive(ctx context.Context, rule *FlowspecRule) error {
 	if m.gobgp == nil {
 		return ErrNilClient
 	}
+	// The reaper may not have seen yet that the rule has expired.
+	if rule.Expired() {
+		return ErrExpired
+	}
 	if err := m.approve(ctx, rule); err != nil {
 		return err
 	}
@@ -382,13 +388,22 @@ func (m *Manager) approve(ctx context.Context, rule *FlowspecRule) error {
 	return fmt.Errorf("%w: %w", ErrApprovalDenied, err)
 }
 
+// addrString is addr as text, or "" if it is not set, for which String gives
+// "invalid IP".
+func addrString(addr netip.Addr) string {
+	if !addr.IsValid() {
+		return ""
+	}
+	return addr.String()
+}
+
 func (m *Manager) callApprovalWebhook(ctx context.Context, rule *FlowspecRule) error {
 	body, err := json.Marshal(approvalBody{
 		Key:       rule.CanonicalKey(),
 		Prefix:    rule.Prefix.String(),
 		OriginASN: rule.OriginASN,
-		RouterID:  rule.Router.String(),
-		PeerAddr:  rule.PeerAddr.String(),
+		RouterID:  addrString(rule.Router),
+		PeerAddr:  addrString(rule.PeerAddr),
 		RIB:       rule.RIB.String(),
 		Action:    string(rule.Action),
 		DryRun:    rule.DryRun,
