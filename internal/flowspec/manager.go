@@ -38,6 +38,10 @@ var (
 	ErrExpired = errors.New("flowspec: rule expired before it was approved")
 )
 
+// gobgpTimeout bounds a GoBGP call that no longer follows its caller's context.
+// Shutdown waits for it, so it is short.
+const gobgpTimeout = 5 * time.Second
+
 // ManagerConfig configures a Flowspec Manager.
 type ManagerConfig struct {
 	// GoBGPAddress is the GoBGP gRPC management endpoint. When empty, no GoBGP
@@ -69,6 +73,8 @@ type Manager struct {
 	conn     *grpc.ClientConn       // nil if GoBGPAddress was empty
 	logger   *slog.Logger
 	mu       sync.Mutex // serialises the Len-check + registry.Add in Inject
+
+	gobgpTimeout time.Duration // the constant above, shortened by tests
 }
 
 // NewManager constructs a Manager from cfg. If cfg.GoBGPAddress is non-empty
@@ -95,6 +101,8 @@ func NewManager(cfg ManagerConfig, logger *slog.Logger) (*Manager, error) {
 		cfg:      cfg,
 		registry: NewRegistry(),
 		logger:   logger,
+
+		gobgpTimeout: gobgpTimeout,
 	}
 
 	if cfg.GoBGPAddress != "" {
@@ -180,7 +188,7 @@ func (m *Manager) Toggle(ctx context.Context, key string) (*FlowspecRule, error)
 	wasDryRun := rule.DryRun
 	rule.DryRun = !wasDryRun
 	if rule.DryRun {
-		err = m.Withdraw(ctx, key)
+		err = m.withdrawDetached(ctx, key)
 	} else {
 		err = m.goLive(ctx, rule)
 	}
@@ -214,13 +222,40 @@ func (m *Manager) goLive(ctx context.Context, rule *FlowspecRule) error {
 	if err != nil {
 		return fmt.Errorf("flowspec: build path: %w", err)
 	}
-	if _, err = m.gobgp.AddPath(ctx, &api.AddPathRequest{
+	// Nothing is injected for a caller that is already gone: at shutdown,
+	// nothing would be left to withdraw the rule.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("flowspec: AddPath: %w", err)
+	}
+	addCtx, cancel := m.detach(ctx)
+	defer cancel()
+	if _, err = m.gobgp.AddPath(addCtx, &api.AddPathRequest{
 		TableType: api.TableType_TABLE_TYPE_GLOBAL,
 		Path:      path,
 	}); err != nil {
+		// GoBGP may have the rule all the same (a timeout, a lost
+		// connection), and the registry will not list it as live.
+		key := rule.CanonicalKey()
+		if werr := m.withdrawDetached(ctx, key); werr != nil {
+			m.logger.WarnContext(ctx, "flowspec withdraw after a failed injection failed", "key", key, "error", werr)
+		}
 		return fmt.Errorf("flowspec: AddPath: %w", err)
 	}
 	return nil
+}
+
+// detach returns the context of a GoBGP call that changes a rule: not cancelled
+// with ctx, but bounded by gobgpTimeout. A call cut short when an API client
+// leaves may have changed GoBGP, and the registry would not know.
+func (m *Manager) detach(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), m.gobgpTimeout)
+}
+
+// withdrawDetached is Withdraw with the context of detach.
+func (m *Manager) withdrawDetached(ctx context.Context, key string) error {
+	ctx, cancel := m.detach(ctx)
+	defer cancel()
+	return m.Withdraw(ctx, key)
 }
 
 func (m *Manager) logRule(ctx context.Context, msg string, rule *FlowspecRule) {
@@ -286,8 +321,9 @@ func (m *Manager) runReaperTick(ctx context.Context) {
 }
 
 // reap withdraws the rule under key and removes it from the registry if it has
-// expired. A rule that waits for approval or is being toggled is left for the
-// next scan. It reports whether it removed a rule.
+// expired, in dry-run too: a toggle that failed may have left it in GoBGP. A
+// rule that waits for approval or is being toggled is left for the next scan.
+// It reports whether it removed a rule.
 func (m *Manager) reap(ctx context.Context, key string) bool {
 	if !m.registry.HoldExpired(key) {
 		return false

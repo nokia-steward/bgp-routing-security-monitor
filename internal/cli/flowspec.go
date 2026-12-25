@@ -75,7 +75,7 @@ func newFlowspecToggleCmd(addr *string) *cobra.Command {
 
 If the rule's action has an approval_webhook, going live waits for its
 approval, for up to approval_timeout. If it is refused, or the command is
-interrupted, the rule stays in dry-run.`,
+interrupted before the answer, the rule stays in dry-run.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			key := args[0]

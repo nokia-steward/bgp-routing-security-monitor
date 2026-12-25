@@ -27,24 +27,35 @@ type fakeGoBGP struct {
 	api.GoBgpServiceClient
 	mu            sync.Mutex
 	adds, deletes int
-	err           error  // AddPath's and DeletePath's answer
-	onDelete      func() // called by DeletePath, if set
+	err           error                           // AddPath's and DeletePath's answer
+	onAdd         func(ctx context.Context) error // called by AddPath once it has the path, if set
+	onDelete      func()                          // called by DeletePath, if set
 }
 
-func (g *fakeGoBGP) AddPath(context.Context, *api.AddPathRequest, ...grpc.CallOption) (*api.AddPathResponse, error) {
+func (g *fakeGoBGP) AddPath(ctx context.Context, _ *api.AddPathRequest, _ ...grpc.CallOption) (*api.AddPathResponse, error) {
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	g.adds++
+	g.mu.Unlock()
+	if g.onAdd != nil {
+		if err := g.onAdd(ctx); err != nil {
+			return nil, err
+		}
+	}
 	return &api.AddPathResponse{}, g.err
 }
 
-func (g *fakeGoBGP) DeletePath(context.Context, *api.DeletePathRequest, ...grpc.CallOption) (*api.DeletePathResponse, error) {
+// DeletePath answers a caller that has gone with its context's error, as gRPC
+// does.
+func (g *fakeGoBGP) DeletePath(ctx context.Context, _ *api.DeletePathRequest, _ ...grpc.CallOption) (*api.DeletePathResponse, error) {
 	if g.onDelete != nil {
 		g.onDelete()
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.deletes++
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return &api.DeletePathResponse{}, g.err
 }
 
@@ -286,6 +297,100 @@ func TestToggleCancelled(t *testing.T) {
 		t.Errorf("rule %+v, want it in dry-run", got)
 	}
 	g.check(t, 0, 0)
+}
+
+// Once GoBGP is asked to change a rule, a client that goes away no longer stops
+// it: the registry says what GoBGP has, in both directions.
+func TestClientLeavesDuringGoBGPCall(t *testing.T) {
+	for _, dryRun := range []bool{true, false} {
+		ctx, cancel := context.WithCancel(context.Background())
+		m, g := approvalManager(t, ManagerConfig{}, answerStatus(http.StatusOK))
+		g.onAdd = func(ctx context.Context) error { cancel(); return ctx.Err() }
+		g.onDelete = cancel
+		key := settled(m, dryRun)
+		if got, err := m.Toggle(ctx, key); err != nil || got.DryRun == dryRun {
+			t.Errorf("dry-run %v: toggle: %+v, %v", dryRun, got, err)
+		}
+		if got := m.GetRule(key); got == nil || got.DryRun == dryRun {
+			t.Errorf("dry-run %v: rule %+v, want it toggled", dryRun, got)
+		}
+		if dryRun {
+			g.check(t, 1, 0)
+		} else {
+			g.check(t, 0, 1)
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	m, g := approvalManager(t, ManagerConfig{}, answerStatus(http.StatusOK))
+	g.onAdd = func(ctx context.Context) error { cancel(); return ctx.Err() }
+	if err := m.Inject(ctx, locRIBRule()); err != nil {
+		t.Errorf("Inject: %v", err)
+	}
+	if rules := m.ActiveRules(); len(rules) != 1 || rules[0].DryRun {
+		t.Errorf("rules %+v, want one live", rules)
+	}
+	g.check(t, 1, 0)
+}
+
+// Nothing is injected for a caller that is gone before GoBGP is asked, as at
+// shutdown.
+func TestCallerGoneBeforeGoBGPCall(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	m, g := approvalManager(t, ManagerConfig{}, nil)
+	m.cfg.ApprovalWebhook = ""
+	if err := m.Inject(ctx, locRIBRule()); !errors.Is(err, context.Canceled) {
+		t.Errorf("Inject: %v, want context.Canceled", err)
+	}
+	g.check(t, 0, 0)
+}
+
+// GoBGP can have a rule although AddPath failed. The rule is withdrawn, as it is
+// then in dry-run, or in no registry at all.
+func TestFailedInjectionIsWithdrawn(t *testing.T) {
+	// GoBGP takes the rule but does not answer.
+	hang := func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+
+	m, g := approvalManager(t, ManagerConfig{}, answerStatus(http.StatusOK))
+	m.gobgpTimeout, g.onAdd = 20*time.Millisecond, hang
+	if err := m.Inject(context.Background(), locRIBRule()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Inject: %v, want context.DeadlineExceeded", err)
+	}
+	if rules := m.ActiveRules(); len(rules) != 0 {
+		t.Errorf("rules %+v, want none", rules)
+	}
+	g.check(t, 1, 1)
+
+	key := settled(m, true)
+	if _, err := m.Toggle(context.Background(), key); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("toggle: %v, want context.DeadlineExceeded", err)
+	}
+	if got := m.GetRule(key); got == nil || !got.DryRun {
+		t.Errorf("rule %+v, want it in dry-run", got)
+	}
+	g.check(t, 2, 2)
+}
+
+// If that withdrawal fails too, the reaper withdraws the rule when it expires,
+// although it is in dry-run.
+func TestReaperWithdrawsDryRunRule(t *testing.T) {
+	m, g := approvalManager(t, ManagerConfig{}, answerStatus(http.StatusOK))
+	g.err = errors.New("connection lost")
+	rule := locRIBRule()
+	rule.TTL = 50 * time.Millisecond
+	m.registry.Add(rule)
+	m.registry.Settle(rule.CanonicalKey(), true)
+	if _, err := m.Toggle(context.Background(), rule.CanonicalKey()); !errors.Is(err, g.err) {
+		t.Errorf("toggle: %v, want GoBGP's error", err)
+	}
+	g.check(t, 1, 1)
+	g.err = nil
+	for !rule.Expired() {
+		time.Sleep(time.Millisecond)
+	}
+	m.runReaperTick(context.Background())
+	g.check(t, 1, 2)
 }
 
 // With no GoBGP to inject into, a rule cannot go live, so nobody is asked to
