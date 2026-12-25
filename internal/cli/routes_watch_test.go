@@ -240,6 +240,39 @@ func TestPeersRoleColumns(t *testing.T) {
 	}
 }
 
+// raven peers shows the ROLE MISMATCH column, with "-" for a peer without
+// one, only when a peer has one.
+func TestPeersRoleMismatchColumn(t *testing.T) {
+	peers := `[{"router":"192.0.2.1","addr":"80.81.194.180","asn":6695,"state":"up","up_since":"t0",
+  "role_mismatch":{"configured":"customer","source":"config-asn","negotiated":"provider"}},
+ {"router":"192.0.2.1","addr":"80.81.194.181","asn":6696,"state":"up","up_since":"t1",
+  "role_mismatch":{"configured":"peer","source":"peer-group","peer_group":"ixp","negotiated":"rs"}},
+ {"router":"192.0.2.1","addr":"80.81.194.182","asn":6697,"state":"up","up_since":"t2"}]`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, peers)
+	}))
+	defer srv.Close()
+	lines := strings.Split(strings.TrimSpace(runCLI(t, srv, "peers")), "\n")
+	want := []string{
+		"UP SINCE ROLE MISMATCH",
+		"t0 configured customer (config-asn), negotiated provider",
+		"t1 configured peer (peer group ixp), negotiated rs",
+		"t2 -",
+	}
+	if len(lines) != len(want) {
+		t.Fatalf("peers output:\n%s", strings.Join(lines, "\n"))
+	}
+	for i, w := range want {
+		if f := strings.Join(strings.Fields(lines[i]), " "); !strings.HasSuffix(f, w) {
+			t.Errorf("line %d %q does not end with %q", i, f, w)
+		}
+	}
+	peers = `[{"router":"192.0.2.1","addr":"80.81.194.182","asn":6697,"state":"up"}]`
+	if out := runCLI(t, srv, "peers"); strings.Contains(out, "MISMATCH") {
+		t.Errorf("ROLE MISMATCH column with no mismatch:\n%s", out)
+	}
+}
+
 // raven validate rejects --origin-asn and --rtr, which it used to accept and
 // ignore, until one-shot RTR validation exists; --prefix alone still works.
 func TestValidateRejectsUnsupportedFlags(t *testing.T) {

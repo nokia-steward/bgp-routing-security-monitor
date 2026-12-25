@@ -344,7 +344,7 @@ func TestExplainDefaultSettingAndLocRIB(t *testing.T) {
 		ASPath: []uint32{65001, 65000, 1199}, ASPathRaw: []types.ASSegment{{Type: types.ASSegmentSequence, ASNs: []uint32{65001, 65000, 1199}}}}
 	e := f.explain(t, r)
 	ad := check(t, e, KindASPA).ASPA
-	want := "validation.aspa-default-procedure: auto (no BGP Role source yet: upstream); no aspa-peers asn entry for AS65000 (the path's first AS)"
+	want := "validation.aspa-default-procedure: auto (a Loc-RIB route has no session to take a BGP Role from: upstream); no aspa-peers asn entry for AS65000 (the path's first AS)"
 	if ad.ProcedureSource.Detail != want {
 		t.Errorf("detail %q, want %q", ad.ProcedureSource.Detail, want)
 	}
@@ -353,6 +353,56 @@ func TestExplainDefaultSettingAndLocRIB(t *testing.T) {
 	}
 	if ad.NeighborCheck.Applied || !strings.Contains(ad.NeighborCheck.Reason, "Loc-RIB") {
 		t.Errorf("neighbor check %+v", ad.NeighborCheck)
+	}
+}
+
+// With aspa-default-procedure auto, explain says the session's BGP Roles set
+// the neighbor-role, or why they did not.
+func TestExplainBGPRole(t *testing.T) {
+	f := newFixture(t, "auto", nil)
+	route := func(peerASN, localASN uint32, role types.BGPRole) *types.Route {
+		r := frrRoute("145.102.136.0/22", peerASN, 1199)
+		r.PeerASN, r.LocalASN, r.NeighborRole = peerASN, localASN, role
+		return r
+	}
+	for _, tc := range []struct {
+		name                     string
+		r                        *types.Route
+		kind, detail, role, from string
+		checkApplied             bool
+		checkReason              string
+		hints                    int
+	}{
+		{"provider", route(65000, 65001, types.RoleProvider), "bgp-role",
+			"the session's BGP Roles, neighbor-role provider; no aspa-peers entry or peer-group neighbor-role for 10.0.0.1",
+			"provider", "the session's BGP Roles", true, "the peer's", 0},
+		{"route server", route(65000, 65001, types.RoleRS), "bgp-role",
+			"the session's BGP Roles, neighbor-role rs; no aspa-peers entry or peer-group neighbor-role for 10.0.0.1",
+			"rs", "the session's BGP Roles", false, "route-server peer", 0},
+		{"restored from a snapshot: router AS not known", route(65000, 0, types.RoleProvider), "bgp-role",
+			"the session's BGP Roles, neighbor-role provider; no aspa-peers entry or peer-group neighbor-role for 10.0.0.1",
+			"provider", "the session's BGP Roles", false, "the session's BGP Roles enable the check once it is", 0},
+		{"no role", route(65000, 65001, types.RoleNone), "default",
+			"validation.aspa-default-procedure: auto (no BGP Role known for the session: upstream); no aspa-peers entry for 10.0.0.1 or AS65000",
+			"", "validation.aspa-default-procedure", false, "the neighbor's role is not known", 1},
+		{"iBGP", route(65001, 65001, types.RoleNone), "default",
+			"validation.aspa-default-procedure: auto (an iBGP session has no BGP Role: upstream); no aspa-peers entry for 10.0.0.1 or AS65001",
+			"", "validation.aspa-default-procedure", false, "the neighbor's role is not known", 1},
+	} {
+		e := f.explain(t, tc.r)
+		ad := check(t, e, KindASPA).ASPA
+		if ad.ProcedureSource.Kind != tc.kind || ad.ProcedureSource.Detail != tc.detail {
+			t.Errorf("%s: source %s %q, want %s %q", tc.name, ad.ProcedureSource.Kind, ad.ProcedureSource.Detail, tc.kind, tc.detail)
+		}
+		if nr := e.Settings.NeighborRole; nr.Value != tc.role || nr.From != tc.from {
+			t.Errorf("%s: neighbor-role %+v, want %q from %q", tc.name, nr, tc.role, tc.from)
+		}
+		if nc := ad.NeighborCheck; nc.Applied != tc.checkApplied || !strings.Contains(nc.Reason, tc.checkReason) {
+			t.Errorf("%s: neighbor check %+v, want applied %v, %q", tc.name, nc, tc.checkApplied, tc.checkReason)
+		}
+		if len(e.Hints) != tc.hints {
+			t.Errorf("%s: hints %+v, want %d", tc.name, e.Hints, tc.hints)
+		}
 	}
 }
 

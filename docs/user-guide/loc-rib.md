@@ -74,7 +74,7 @@ ASPA verification needs the procedure for the neighbor a route came from (see [H
 
 1. A leading copy of the router's own AS, as FRR 10.2 sends, is removed (every copy, if prepended). RAVEN verifies the path without it; the stored route keeps its path as received.
 2. The neighbor AS is the first AS left in the path.
-3. The procedure comes from an [`aspa-peers`](configuration.md#validationaspa-peers) `asn` entry for that AS, then from `aspa-default-procedure`. `aspa_procedure_source` is `config-asn` or `default`. `address` entries never match a Loc-RIB route.
+3. The procedure comes from an [`aspa-peers`](configuration.md#validationaspa-peers) `asn` entry for that AS, then from a [peer group](configuration.md#peer-groups), then from `aspa-default-procedure`. `aspa_procedure_source` is `config-asn`, `peer-group` or `default`. `address` entries never match a Loc-RIB route. BGP Roles never apply either: they belong to a session, and the router can have several with that AS, with different roles. So `auto` is `upstream` here: give your providers an `asn` entry.
 4. The neighbor-AS check does not apply: the neighbor AS is taken from the path, so the check could not fail.
 
 For example, with this configuration, a Loc-RIB route whose AS_PATH is `64499 64500 64502` on router AS64499 is verified as `64500 64502`, with the `downstream` procedure from the `config-asn` entry for AS64500:

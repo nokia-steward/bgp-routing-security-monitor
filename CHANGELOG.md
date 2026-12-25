@@ -17,6 +17,14 @@ the entries below.
   `aspa_procedure_source` and the `source` label of
   `raven_aspa_validations_total` a value `peer-group`. Consumers must accept
   the new value.
+- `validation.aspa-default-procedure: auto` now takes the procedure from the
+  session's BGP Roles (RFC 9234); it always selected `upstream` before.
+  Routes from a neighbor whose role is provider are verified downstream and
+  can go from `Invalid` to `Valid` or `Unknown`, and the neighbor-AS check
+  applies to sessions with a role, except to a route server.
+  `aspa_procedure_source` and the `source` label of
+  `raven_aspa_validations_total` have a value `bgp-role`, which consumers
+  must accept. `upstream` and `downstream` do not change (see Added).
 - `raven serve` no longer starts on a config with a key it does not know: a
   misspelt key, or one left over from an older release. Run
   `raven config check --config <file>` against every config before
@@ -185,7 +193,12 @@ the entries below.
   RavenRTRDivergenceFilesNotWritten alert (warning) fires when one is not
   written, with promtool tests and an entry in `deploy/README.md`.
 - `raven rtr dump` writes the VRPs and ASPAs that an RTR cache serves at its first complete sync as JSON, in the layout of Routinator's `json` output, sorted and without duplicates, so that two caches compare with a plain diff. The metadata has the cache, the session ID, the serial, the RTR version, the time and the `data_fingerprint` of the monitor's telemetry; below RTR version 2 the `aspas` list is left out and the metadata says that ASPAs were unavailable.
-- BGP Roles (RFC 9234): RAVEN reads the role each side of a BGP session announced in its OPEN, from the BMP Peer Up, and shows it in `raven peers`, in `/api/v1/peers` (`local_role`, `remote_role`) and in the `BMP peer up` log line; it does not use the roles for ASPA yet.
+- BGP Roles (RFC 9234): RAVEN reads the role each side of a BGP session announced in its OPEN, from the BMP Peer Up, and shows it in `raven peers`, in `/api/v1/peers` (`local_role`, `remote_role`) and in the `BMP peer up` log line.
+- ASPA procedure from BGP Roles, with `validation.aspa-default-procedure: auto` ([#153](https://github.com/nokia-steward/bgp-routing-security-monitor/issues/153)):
+  - **Procedure:** where no `aspa-peers` entry or peer group gives a peer's `neighbor-role`, its session's BGP Roles do: `downstream` for a provider, `upstream` for a customer, peer, route server client or route server (without the neighbor-AS check), and for a session without roles. The monitored router's own role decides when it announced one, else the neighbor's. iBGP sessions and Loc-RIB routes have no BGP Role. `raven explain` says which applied. See [`auto`](docs/user-guide/configuration.md#aspa-auto).
+  - **Mismatch:** when the configured `neighbor-role` of a peer is not the one its BGP Roles give, whatever the default procedure, RAVEN logs a WARN once per session, `raven peers` has a `ROLE MISMATCH` column and `/api/v1/peers` a `role_mismatch` object. The configured role still applies.
+  - **Metrics:** gauges `raven_bgp_role_sessions{router,state}` and `raven_bgp_role_mismatch{router,configured,negotiated}`.
+  - **Snapshots:** routes keep their neighbor's role (`neighbor_role`), so routes restored after a restart keep the procedure it gives; the neighbor-AS check resumes once the router sends them again. The snapshot format version does not change: older snapshots still load, without roles.
 - Posture `not-evaluated`: ROV was not run (the ROV state
   [`NotEvaluated`](#changed), with `validation.rov: false`) and ASPA found
   no leak. It is a config choice, so it is counted apart from `unverified`,
@@ -217,9 +230,9 @@ the entries below.
     from `validation.*`. A group can turn ROV off for a VRF and a later one
     set the neighbor-role of some of its peers.
   - **Precedence for the ASPA procedure**, highest first: `aspa-peers` by
-    address, `aspa-peers` by ASN, the peer groups' `neighbor-role`, (the
-    BGP Role, reserved), `aspa-default-procedure`. `aspa-peers` stays
-    fully supported.
+    address, `aspa-peers` by ASN, the peer groups' `neighbor-role`, the BGP
+    Role (with `auto`), `aspa-default-procedure`. `aspa-peers` stays fully
+    supported.
   - **ROV or ASPA off by a group** gives `NotEvaluated` as
     `validation.rov: false` or `validation.aspa: false` do, so the
     posture

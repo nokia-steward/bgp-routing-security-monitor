@@ -25,8 +25,14 @@ type Route struct {
 	// RD-instance peers. PeerType is that header's peer type.
 	PeerDistinguisher uint64
 	PeerType          uint8
-	PeerAddr          netip.Addr
-	PeerASN           uint32
+	// NeighborRole is the neighbor's role on the session the route was
+	// learned over, from the BGP Roles (RFC 9234) in its Peer Up (see the
+	// NeighborRole function). RoleNone when they give none, and on iBGP
+	// sessions and Loc-RIB instances. ASPA verification uses it with
+	// aspa-default-procedure: auto.
+	NeighborRole BGPRole
+	PeerAddr     netip.Addr
+	PeerASN      uint32
 	// PathID is the ADD-PATH path identifier (RFC 7911), or 0 when ADD-PATH
 	// is not in effect for the peer and address family.
 	PathID uint32
@@ -709,10 +715,8 @@ const (
 	ASPASourceDefault       ASPAProcedureSource = 0 // validation.aspa-default-procedure
 	ASPASourceConfigAddress ASPAProcedureSource = 1 // validation.aspa-peers entry by address
 	ASPASourceConfigASN     ASPAProcedureSource = 2 // validation.aspa-peers entry by asn
-	// Reserved, not selected yet: so that metrics and explain agree on the
-	// label set before peer groups and BGP Role arrive.
-	ASPASourcePeerGroup ASPAProcedureSource = 3 // a peer-groups entry
-	ASPASourceBGPRole   ASPAProcedureSource = 4 // the neighbor's BGP Role (RFC 9234)
+	ASPASourcePeerGroup     ASPAProcedureSource = 3 // a peer-groups entry
+	ASPASourceBGPRole       ASPAProcedureSource = 4 // the session's BGP Role (RFC 9234)
 )
 
 func (s ASPAProcedureSource) String() string {

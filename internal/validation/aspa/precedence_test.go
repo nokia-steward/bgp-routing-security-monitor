@@ -9,9 +9,9 @@ import (
 )
 
 // The ASPA procedure's sources, highest precedence first: aspa-peers by
-// address, aspa-peers by ASN, the peer groups' neighbor-role, (the BGP
-// Role, reserved), aspa-default-procedure. Each row removes the source
-// above it.
+// address, aspa-peers by ASN, the peer groups' neighbor-role,
+// aspa-default-procedure. Each row removes the source above it. The peer has
+// a BGP Role in every row, which only "auto" uses (TestSelectorBGPRole).
 func TestSelectorPrecedence(t *testing.T) {
 	transit := netip.MustParseAddr("192.0.2.1") // the transit provider's session
 	other := netip.MustParseAddr("192.0.2.2")
@@ -46,7 +46,7 @@ func TestSelectorPrecedence(t *testing.T) {
 			Selection{types.ASPAUpstream, types.ASPASourcePeerGroup, false, "rs", "ixp"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := sel.Select(tc.g, tc.addr, tc.asn); got != tc.want {
+			if got := sel.Select(tc.g, types.RoleRSClient, tc.addr, tc.asn); got != tc.want {
 				t.Errorf("Select = %+v, want %+v", got, tc.want)
 			}
 			if !tc.asnOK {
@@ -59,12 +59,58 @@ func TestSelectorPrecedence(t *testing.T) {
 			}
 		})
 	}
+}
 
-	// Nothing selects the reserved BGP Role source yet.
-	for _, g := range []Group{{}, customers} {
-		for _, asn := range []uint32{64500, 3356} {
-			if s := sel.Select(g, other, asn); s.Source == types.ASPASourceBGPRole {
-				t.Errorf("Select(%+v, AS%d) selected bgp-role", g, asn)
+// With aspa-default-procedure auto, the session's BGP Role picks the
+// procedure where no explicit config does; without a role, auto is upstream.
+func TestSelectorBGPRole(t *testing.T) {
+	addr := netip.MustParseAddr("192.0.2.1")
+	peers := []config.ASPAPeer{{Address: addr.String(), NeighborRole: "customer"}, {ASN: 64500, NeighborRole: "peer"}}
+	other := netip.MustParseAddr("192.0.2.2")
+	def := Selection{Procedure: types.ASPAUpstream, Source: types.ASPASourceDefault}
+
+	auto := NewSelector("auto", peers)
+	for _, tc := range []struct {
+		name string
+		g    Group
+		role types.BGPRole
+		addr netip.Addr
+		asn  uint32
+		want Selection
+	}{
+		{"address entry beats the role", Group{}, types.RoleProvider, addr, 64500,
+			Selection{types.ASPAUpstream, types.ASPASourceConfigAddress, true, "customer", ""}},
+		{"asn entry beats the role", Group{}, types.RoleProvider, other, 64500,
+			Selection{types.ASPAUpstream, types.ASPASourceConfigASN, true, "peer", ""}},
+		{"group beats the role", Group{Name: "g", Role: "customer"}, types.RoleProvider, other, 3356,
+			Selection{types.ASPAUpstream, types.ASPASourcePeerGroup, true, "customer", "g"}},
+		{"provider", Group{}, types.RoleProvider, other, 3356,
+			Selection{types.ASPADownstream, types.ASPASourceBGPRole, true, "provider", ""}},
+		{"customer", Group{}, types.RoleCustomer, other, 3356,
+			Selection{types.ASPAUpstream, types.ASPASourceBGPRole, true, "customer", ""}},
+		{"peer", Group{}, types.RolePeer, other, 3356,
+			Selection{types.ASPAUpstream, types.ASPASourceBGPRole, true, "peer", ""}},
+		{"rs-client", Group{}, types.RoleRSClient, other, 3356,
+			Selection{types.ASPAUpstream, types.ASPASourceBGPRole, true, "rs-client", ""}},
+		{"rs, without the neighbor-AS check", Group{}, types.RoleRS, other, 3356,
+			Selection{types.ASPAUpstream, types.ASPASourceBGPRole, false, "rs", ""}},
+		{"no role", Group{}, types.RoleNone, other, 3356, def},
+		{"an invalid role is not used", Group{}, types.RoleInvalid, other, 3356, def},
+	} {
+		if got := auto.Select(tc.g, tc.role, tc.addr, tc.asn); got != tc.want {
+			t.Errorf("%s: Select = %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+	if got := auto.SelectASN(Group{}, 3356); got != def {
+		t.Errorf("SelectASN (a Loc-RIB route has no session) = %+v, want %+v", got, def)
+	}
+
+	// Any other default ignores the role.
+	for name, proc := range map[string]types.ASPAProcedure{"": types.ASPAUpstream, "upstream": types.ASPAUpstream, "downstream": types.ASPADownstream} {
+		for role := types.RoleNone; role <= types.RoleInvalid; role++ {
+			got := NewSelector(name, nil).Select(Group{}, role, other, 3356)
+			if want := (Selection{Procedure: proc, Source: types.ASPASourceDefault}); got != want {
+				t.Errorf("default %q, role %q: Select = %+v, want %+v", name, role, got, want)
 			}
 		}
 	}

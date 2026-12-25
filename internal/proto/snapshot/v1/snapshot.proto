@@ -28,6 +28,7 @@ message RouteRecord {
   uint64   peer_distinguisher = 15; // BMP Peer Distinguisher as a big-endian integer, 0 for a global peer
   uint32   peer_type     = 16;  // BMP peer type: 0 global, 1 RD, 2 local, 3 Loc-RIB
   uint32   path_id       = 17;  // ADD-PATH path identifier, 0 without ADD-PATH
+  string   neighbor_role = 18;  // the neighbor's role by the session's BGP Roles (RFC 9234), "" for none
 }
 
 // RPKISnapshot is the VRP + ASPA store snapshot.

@@ -165,6 +165,33 @@ RAVEN restarted.
     `peer_distinguisher` to the grouping to keep them apart. Recording rules
     that match on the exact label set need updating.
 
+<a id="bgp-roles"></a>
+**BGP Roles:**
+
+```text
+raven_bgp_role_sessions{router="edge1", state="both"}                      # eBGP sessions up, by who announced a BGP Role
+raven_bgp_role_mismatch{router="edge1", configured="customer", negotiated="provider"}  # Sessions up with another role than configured
+```
+
+`raven_bgp_role_sessions` counts the eBGP sessions that are up, by the BGP
+Roles (RFC 9234) in their Peer Up. `state` is `both`, `local` (only the
+monitored router announced one), `remote` (only the neighbor did, so nothing
+confirms it), `none`, or `invalid` (a role RAVEN cannot use, or two that do
+not correspond). With
+[`aspa-default-procedure: auto`](configuration.md#aspa-auto), it shows how
+many sessions `auto` has a role for.
+
+`raven_bgp_role_mismatch` counts the sessions that are up whose configured
+`neighbor-role` is not the one their BGP Roles give. A series appears with
+its first mismatch. The peers are in the log and in
+[`raven peers`](cli-reference.md#the-role-mismatch-column). To alert on it:
+
+```promql
+sum by (router, configured, negotiated) (raven_bgp_role_mismatch) > 0
+```
+
+Both refresh every 15 seconds and go back to 0 when the sessions end.
+
 **RTR cache health:**
 
 ```text
@@ -334,7 +361,7 @@ route: on ingest and again on every revalidation pass. Labels:
 | Label | Values |
 |---|---|
 | `procedure` | `upstream`, `downstream` |
-| `source` | `default`, `config-address`, `config-asn`, `peer-group`: where the procedure came from (see [`validation.aspa-peers`](configuration.md#validationaspa-peers) and [peer groups](configuration.md#peer-groups)) |
+| `source` | `default`, `config-address`, `config-asn`, `peer-group`, `bgp-role`: where the procedure came from (see [`validation.aspa-peers`](configuration.md#validationaspa-peers), [peer groups](configuration.md#peer-groups) and [`auto`](configuration.md#aspa-auto)) |
 | `state` | `Valid`, `Invalid`, `Unknown`, `Unverifiable` |
 
 Use it to confirm your `aspa-peers` mapping took effect, and to see which
@@ -348,7 +375,7 @@ or with ASPA switched off for its peer (`validation.aspa: false` or a peer
 group's `aspa: false`; see
 [ASPA without ASPA data](../architecture/validation-engine.md#aspa-without-aspa-data)).
 Loc-RIB routes are counted with `source="config-asn"`, `source="peer-group"`
-or `source="default"`, never `config-address`. Because revalidation
+or `source="default"`, never `config-address` or `bgp-role`. Because revalidation
 counts too, read the rate, not the absolute value:
 
 ```promql

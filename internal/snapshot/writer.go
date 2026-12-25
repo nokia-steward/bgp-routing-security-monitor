@@ -151,6 +151,7 @@ func routeToRecord(r *types.Route) snapshotv1.RouteRecord {
 		PathID:            r.PathID,
 		PeerAddr:          addrString(r.PeerAddr),
 		PeerASN:           r.PeerASN,
+		NeighborRole:      r.NeighborRole.String(),
 		RouterID:          addrString(r.RouterID),
 		ASPath:            r.ASPath,
 		OriginASN:         r.OriginASN(),

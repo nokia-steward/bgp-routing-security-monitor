@@ -59,6 +59,9 @@ type Listener struct {
 	// Initiation has been recorded (RouterName returns the new sysName).
 	// raven serve drops the router's cached VRF names with it.
 	onInitiation func(netip.Addr)
+	// onPeerUp, if set, is called with the peer of each Peer Up. raven serve
+	// checks its BGP Roles against the configured neighbor-role with it.
+	onPeerUp func(Peer)
 
 	// testBeforeSend, nil in production, runs in emitFrom with the
 	// session's send lock held, just before the send.
@@ -567,8 +570,7 @@ func (l *Listener) processMessage(
 		if pu.PerPeer.IsLocRIB() || localASN == pu.PerPeer.PeerASN {
 			localRole, remoteRole = types.RoleNone, types.RoleNone // RFC 9234 defines roles for eBGP only
 		}
-		l.peerMu.Lock()
-		l.peers[key] = &Peer{
+		peer := Peer{
 			Router:        routerAddr,
 			Distinguisher: key.Distinguisher,
 			PeerType:      pu.PerPeer.PeerType,
@@ -586,6 +588,9 @@ func (l *Listener) processMessage(
 			session:       sess.id,
 			addPath:       pu.AddPath,
 		}
+		stored := peer // the map's Peer changes under peerMu; the hook gets its own
+		l.peerMu.Lock()
+		l.peers[key] = &stored
 		l.peersGen++
 		l.peerMu.Unlock()
 		setPeerState(sysName, key, 1)
@@ -609,6 +614,14 @@ func (l *Listener) processMessage(
 				"peer", pu.PerPeer.PeerAddr,
 				"local_role", roleLogValue(localRole), "remote_role", roleLogValue(remoteRole),
 			)
+		} else if localRole != types.RoleNone && remoteRole != types.RoleNone && localRole.Counterpart() != remoteRole {
+			log.Warn("BMP peer up with BGP Roles that do not correspond, which RFC 9234 has the router reject; its own role counts",
+				"peer", pu.PerPeer.PeerAddr,
+				"local_role", roleLogValue(localRole), "remote_role", roleLogValue(remoteRole),
+			)
+		}
+		if l.onPeerUp != nil {
+			l.onPeerUp(peer)
 		}
 
 	case MsgTypePeerDown:
@@ -735,6 +748,10 @@ var bmpNoTimestamp = time.Unix(0, 0)
 // time its BMP Initiation has been recorded. Set it before Start.
 func (l *Listener) SetInitiationHook(f func(netip.Addr)) { l.onInitiation = f }
 
+// SetPeerUpHook sets a function called with the peer of each Peer Up, once it
+// has been recorded and logged. Set it before Start.
+func (l *Listener) SetPeerUpHook(f func(Peer)) { l.onPeerUp = f }
+
 // noteInstance records the peer instance of a route monitoring message that
 // carried routes in s, and logs a WARN, once per session, when the session
 // shows the pattern of a router that reports a VRF's BGP peers as global
@@ -830,15 +847,22 @@ func peerKey(router netip.Addr, pph BMPPerPeerHeader) PeerKey {
 // RAVEN's own decoder (decodeRouteMonitoring).
 func (l *Listener) parseRoutes(rm BMPRouteMonitoring, routerAddr netip.Addr) ([]types.Route, []types.Withdrawal, malformation) {
 	// Look up, from the peer's Peer Up, the monitoring router's own AS on
-	// this session (recorded on each route) and where ADD-PATH is in effect
-	// (the decoder must know: path identifiers change the NLRI layout). A
-	// peer with no Peer Up seen is taken as without ADD-PATH.
+	// this session and the neighbor's role (both recorded on each route),
+	// and where ADD-PATH is in effect (the decoder must know: path
+	// identifiers change the NLRI layout). A peer with no Peer Up seen is
+	// taken as without ADD-PATH.
 	key := peerKey(routerAddr, rm.PerPeer)
 	l.peerMu.RLock()
 	var localASN uint32
 	var addPath AddPathState
+	var neighborRole types.BGPRole
 	if p, ok := l.peers[key]; ok {
 		localASN, addPath = p.LocalASN, p.addPath
+		if p.ASN == rm.PerPeer.PeerASN {
+			// Another AS is another peer: FRR 10.2.5 reports peers in VRFs
+			// as global, so two with one address share the entry.
+			neighborRole = p.NeighborRole()
+		}
 	}
 	l.peerMu.RUnlock()
 	// A Loc-RIB header's Peer AS is the router's own AS (RFC 9069 §4.1),
@@ -849,6 +873,9 @@ func (l *Listener) parseRoutes(rm BMPRouteMonitoring, routerAddr netip.Addr) ([]
 	}
 
 	routes, withdrawals, bad := decodeRouteMonitoring(rm, routerAddr, localASN, addPath.For(rm.PerPeer.IsAdjRIBOut()))
+	for i := range routes {
+		routes[i].NeighborRole = neighborRole
+	}
 	// The routes of one UPDATE share its AS_PATH. The confederation
 	// identifier is the origin of an empty one (a Loc-RIB path of only the
 	// router's AS counts as empty) or one with confederation segments

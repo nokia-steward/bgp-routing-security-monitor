@@ -21,6 +21,9 @@ var sameRouteIgnores = map[string]bool{
 	// Derived from ASPath, LocalASN, PeerASN and RIBType, all compared: it
 	// cannot differ while they are equal.
 	"ASPA.LeadingLocalASStripped": true,
+	// The session's, not the announcement's. What it decides, the ASPA
+	// procedure and its source, is compared.
+	"NeighborRole": true,
 }
 
 // Every field of types.Route is either compared by sameRoute or listed in
