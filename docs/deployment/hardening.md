@@ -77,7 +77,8 @@ with a client CA adds router authentication on top.
 The HTTP API serves the CLI: the full route table, every peer, and the
 what-if, audit and Flowspec endpoints, including
 `POST /api/v1/flowspec/rules/<key>/toggle-dryrun`, which switches a Flowspec
-rule from dry-run to live injection. It has no authentication. By
+rule from dry-run to live injection (after the approval webhook, if the
+action has one). It has no authentication. By
 default it binds to `127.0.0.1:11020`, so only users with a shell on the
 monitoring host can use it.
 

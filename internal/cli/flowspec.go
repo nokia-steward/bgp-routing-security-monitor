@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -70,7 +71,12 @@ func newFlowspecToggleCmd(addr *string) *cobra.Command {
 	return &cobra.Command{
 		Use:   "toggle <key>",
 		Short: "Toggle dry-run on a Flowspec rule",
-		Args:  cobra.ExactArgs(1),
+		Long: `Move a Flowspec rule from dry-run to live injection into GoBGP, or back.
+
+If the rule's action has an approval_webhook, going live waits for its
+approval, for up to approval_timeout. If it is refused, or the command is
+interrupted before the answer, the rule stays in dry-run.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			key := args[0]
 			encoded := url.PathEscape(key)
@@ -86,7 +92,13 @@ func newFlowspecToggleCmd(addr *string) *cobra.Command {
 				return fmt.Errorf("flowspec toggle: rule not found: %s", key)
 			}
 			if resp.StatusCode >= 400 {
-				return fmt.Errorf("flowspec toggle: server returned %d", resp.StatusCode)
+				var e struct {
+					Error string `json:"error"`
+				}
+				if json.NewDecoder(resp.Body).Decode(&e) != nil || e.Error == "" {
+					e.Error = "server returned " + resp.Status
+				}
+				return fmt.Errorf("flowspec toggle: %s", strings.TrimPrefix(e.Error, "flowspec: "))
 			}
 
 			var rule flowspecRuleResponse

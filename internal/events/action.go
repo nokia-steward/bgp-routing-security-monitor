@@ -434,6 +434,8 @@ func (a *FlowspecAction) Execute(ctx context.Context, event Event) error {
 		Prefix:     event.Route.Prefix,
 		OriginASN:  event.Route.OriginASN(),
 		PeerAddr:   event.Route.PeerAddr,
+		Router:     event.Route.Router,
+		RIB:        event.Route.RIBType,
 		Action:     a.action,
 		InsertedAt: time.Now(),
 		TTL:        a.ttl,
