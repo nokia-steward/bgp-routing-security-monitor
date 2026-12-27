@@ -455,11 +455,13 @@ func (x *builder) procedureSource(res types.ASPAResult, sel aspa.Selection, v *t
 		ps.Detail = fmt.Sprintf("validation.aspa-peers entry for AS%d, neighbor-role %s", asn, sel.Role)
 	case types.ASPASourcePeerGroup:
 		ps.Detail = fmt.Sprintf("peer group %s, neighbor-role %s; no aspa-peers entry for %s", sel.Group, sel.Role, x.target(v))
+	case types.ASPASourceBGPRole:
+		ps.Detail = fmt.Sprintf("the session's BGP Roles, neighbor-role %s; no aspa-peers entry or peer-group neighbor-role for %s", sel.Role, x.target(v))
 	default:
 		var setting string
 		switch x.tr.ASPADefault {
 		case "auto":
-			setting = "validation.aspa-default-procedure: auto (no BGP Role source yet: upstream)"
+			setting = fmt.Sprintf("validation.aspa-default-procedure: auto (%s: upstream)", x.noBGPRole())
 		case "":
 			setting = "validation.aspa-default-procedure not set (upstream)"
 		default:
@@ -472,6 +474,18 @@ func (x *builder) procedureSource(res types.ASPAResult, sel aspa.Selection, v *t
 		}
 	}
 	return ps
+}
+
+// noBGPRole says why aspa-default-procedure auto found no BGP Role for the
+// route.
+func (x *builder) noBGPRole() string {
+	switch r := x.route; {
+	case r.RIBType == types.LocRIB:
+		return "a Loc-RIB route has no session to take a BGP Role from"
+	case r.LocalASN != 0 && r.PeerASN == r.LocalASN:
+		return "an iBGP session has no BGP Role"
+	}
+	return "no BGP Role known for the session"
 }
 
 // settings says where the route's validation settings came from (see
@@ -508,6 +522,8 @@ func (x *builder) settings() Settings {
 		s.NeighborRole.From = fmt.Sprintf("validation.aspa-peers asn %d", asn)
 	case sel.Source == types.ASPASourcePeerGroup:
 		s.NeighborRole.From = "peer group " + sel.Group
+	case sel.Source == types.ASPASourceBGPRole:
+		s.NeighborRole.From = "the session's BGP Roles"
 	case x.groupRoleSkippedForIBGP():
 		s.NeighborRole.From = fmt.Sprintf("validation.aspa-default-procedure: peer group %s's neighbor-role %s does not apply to an iBGP peer",
 			x.tr.Profile.NeighborRole.Group, x.tr.Profile.NeighborRole.Role)
@@ -563,8 +579,10 @@ func (x *builder) neighborCheck(res types.ASPAResult, at aspa.Trace) NeighborChe
 		return NeighborCheck{Reason: fmt.Sprintf("not applied: iBGP peer; peer group %s's neighbor-role does not apply to iBGP", x.tr.Profile.NeighborRole.Group)}
 	case res.ProcedureSource == types.ASPASourcePeerGroup && x.route.LocalASN == 0:
 		return NeighborCheck{Reason: "not applied: the router's own AS is not known yet, so an iBGP peer cannot be told apart; a peer group's neighbor-role enables the check once it is"}
+	case res.ProcedureSource == types.ASPASourceBGPRole && x.route.LocalASN == 0:
+		return NeighborCheck{Reason: "not applied: the router's own AS is not known yet, so an iBGP peer cannot be told apart; the session's BGP Roles enable the check once it is"}
 	case res.ProcedureSource == types.ASPASourceDefault:
-		return NeighborCheck{Reason: "not configured: only an aspa-peers entry with a neighbor-role other than rs enables it"}
+		return NeighborCheck{Reason: "not applied: the neighbor's role is not known; a neighbor-role other than rs enables it"}
 	}
 	return NeighborCheck{Reason: "not applied: empty AS_PATH or unknown peer AS"}
 }

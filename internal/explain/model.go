@@ -64,7 +64,8 @@ type Settings struct {
 	ROV        Setting  `json:"rov"`  // on | off
 	ASPA       Setting  `json:"aspa"` // on | off
 	// NeighborRole is the neighbor-role that chose the ASPA procedure:
-	// provider, customer, peer, rs or rs-client, or "" when none did
+	// provider, customer, peer, rs or rs-client, from config or, with
+	// aspa-default-procedure auto, the session's BGP Roles; "" when none did
 	// (aspa-default-procedure chose it).
 	NeighborRole Setting `json:"neighbor_role"`
 	// PrivateOriginAS is the AS a whole-private path is validated as

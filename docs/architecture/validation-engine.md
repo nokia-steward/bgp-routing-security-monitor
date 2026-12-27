@@ -23,7 +23,8 @@ RAVEN validates each route once on ingest:
    relates to the route (`rov_vrps` in the API) is worked out from the VRP
    store when the route is listed, not stored.
 2. **ASPA**: RAVEN picks the verification procedure from the peer the route
-   came from (an `aspa-peers` entry by address, then by ASN, then
+   came from (an `aspa-peers` entry by address, then by ASN, then a peer
+   group, then with `auto` the session's BGP Roles, then
    `aspa-default-procedure`) and verifies the AS_PATH as described in
    [ASPA Path Verification](../getting-started/concepts.md#aspa-path-verification).
    For a Loc-RIB route, which has no peer address, the procedure comes from

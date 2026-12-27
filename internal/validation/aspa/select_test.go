@@ -55,7 +55,7 @@ func TestSelector_Precedence(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := sel.Select(Group{}, tt.addr, tt.asn); got != tt.want {
+			if got := sel.Select(Group{}, types.RoleNone, tt.addr, tt.asn); got != tt.want {
 				t.Fatalf("Select = %+v, want %+v", got, tt.want)
 			}
 		})
@@ -70,7 +70,7 @@ func TestSelector_RolesAndDefaults(t *testing.T) {
 		"rs":        {types.ASPAUpstream, types.ASPASourceConfigASN, false, "rs", ""},
 		"rs-client": {types.ASPAUpstream, types.ASPASourceConfigASN, true, "rs-client", ""},
 	} {
-		got := NewSelector("upstream", []config.ASPAPeer{{ASN: 1, NeighborRole: role}}).Select(Group{}, addrA, 1)
+		got := NewSelector("upstream", []config.ASPAPeer{{ASN: 1, NeighborRole: role}}).Select(Group{}, types.RoleNone, addrA, 1)
 		if got != want {
 			t.Errorf("role %s: Select = %+v, want %+v", role, got, want)
 		}
@@ -79,12 +79,12 @@ func TestSelector_RolesAndDefaults(t *testing.T) {
 		"upstream": types.ASPAUpstream, "downstream": types.ASPADownstream,
 		"auto": types.ASPAUpstream, "": types.ASPAUpstream,
 	} {
-		got := NewSelector(def, nil).Select(Group{}, addrA, 1)
+		got := NewSelector(def, nil).Select(Group{}, types.RoleNone, addrA, 1)
 		if got != (Selection{Procedure: want, Source: types.ASPASourceDefault}) {
 			t.Errorf("default %q: Select = %+v, want %s from default", def, got, want)
 		}
 	}
-	if got := (*Selector)(nil).Select(Group{}, addrA, 1); got != (Selection{}) {
+	if got := (*Selector)(nil).Select(Group{}, types.RoleNone, addrA, 1); got != (Selection{}) {
 		t.Errorf("nil Selector: Select = %+v, want upstream default", got)
 	}
 }
@@ -94,10 +94,12 @@ func TestSelector_SelectDoesNotAllocate(t *testing.T) {
 		{ASN: 64500, NeighborRole: "provider"},
 		{Address: "192.0.2.1", NeighborRole: "customer"},
 	})
+	auto := NewSelector("auto", nil)
 	if n := testing.AllocsPerRun(100, func() {
-		sel.Select(Group{}, addrA, 64500)
-		sel.Select(Group{}, addrB, 64500)
-		sel.Select(Group{}, addrB, 1)
+		sel.Select(Group{}, types.RoleNone, addrA, 64500)
+		sel.Select(Group{}, types.RoleNone, addrB, 64500)
+		sel.Select(Group{}, types.RoleNone, addrB, 1)
+		auto.Select(Group{}, types.RoleProvider, addrB, 1)
 	}); n != 0 {
 		t.Fatalf("Select allocates %v times per run, want 0", n)
 	}
@@ -170,7 +172,7 @@ func TestValidateSelection(t *testing.T) {
 				PeerASN:  tt.peerASN,
 				ASPath:   tt.path,
 			}
-			got := a.ValidateSelection(route, sels.Select(Group{}, route.PeerAddr, route.PeerASN))
+			got := a.ValidateSelection(route, sels.Select(Group{}, types.RoleNone, route.PeerAddr, route.PeerASN))
 			if got.State != tt.want || got.Procedure != tt.wantProc || got.ProcedureSource != tt.wantSource {
 				t.Fatalf("got %s/%s/%s, want %s/%s/%s", got.State, got.Procedure, got.ProcedureSource,
 					tt.want, tt.wantProc, tt.wantSource)

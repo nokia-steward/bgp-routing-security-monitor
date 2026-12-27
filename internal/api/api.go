@@ -24,6 +24,7 @@ import (
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/rtr/store"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/scope"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/types"
+	"github.com/nokia-steward/bgp-routing-security-monitor/internal/validation"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/validation/rov"
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/vrf"
 )
@@ -170,7 +171,10 @@ type PeerResponse struct {
 	// BGP Role (RFC 9234), and on iBGP sessions and Loc-RIB instances.
 	LocalRole  string `json:"local_role,omitempty"`
 	RemoteRole string `json:"remote_role,omitempty"`
-	State      string `json:"state"`
+	// RoleMismatch is set when the neighbor-role configured for the peer
+	// is not the one its BGP Roles give.
+	RoleMismatch *RoleMismatchResponse `json:"role_mismatch,omitempty"`
+	State        string                `json:"state"`
 	// RouteCount is the peer's routes in the default view: Adj-RIB-In
 	// pre-policy for a BGP peer, comparable to what the router reports as
 	// received, Loc-RIB for a Loc-RIB instance. RoutesByRIB breaks every
@@ -186,6 +190,17 @@ type PeerResponse struct {
 	MalformedInput  bool   `json:"malformed_input,omitempty"`
 	MalformedReason string `json:"malformed_reason,omitempty"`
 	MalformedSince  string `json:"malformed_since,omitempty"`
+}
+
+// RoleMismatchResponse is a peer's configured neighbor-role (Source says
+// where it comes from: config-address, config-asn or peer-group, with
+// PeerGroup the group) and the different one its BGP Roles give. ASPA
+// verification uses the configured one.
+type RoleMismatchResponse struct {
+	Configured string `json:"configured"`
+	Source     string `json:"source"`
+	PeerGroup  string `json:"peer_group,omitempty"`
+	Negotiated string `json:"negotiated"`
 }
 
 // StatusResponse is the system health API output.
@@ -240,6 +255,8 @@ type Server struct {
 	// profiles resolves each route's peer-group profile (SetPeerProfiler);
 	// nil, none.
 	profiles PeerProfiler
+	// roles finds peers' role_mismatch (SetRoleChecker); nil leaves it out.
+	roles RoleChecker
 	// explainer serves /api/v1/routes/explain; nil answers 501.
 	explainer RouteExplainer
 	// impact serves /api/v1/rtr/impact; nil answers 501.
@@ -501,6 +518,7 @@ func (s *Server) peerResponses(sc scope.Scope) []PeerResponse {
 			RouterID:          p.RouterID.String(),
 			LocalRole:         p.LocalRole.String(),
 			RemoteRole:        p.RemoteRole.String(),
+			RoleMismatch:      s.roleMismatch(ref, p),
 			State:             p.State,
 			RouteCount:        defaultViewCount(c),
 			RoutesByRIB:       ribCounts(c),
@@ -512,6 +530,27 @@ func (s *Server) peerResponses(sc scope.Scope) []PeerResponse {
 		})
 	}
 	return resp
+}
+
+// RoleChecker compares a peer's configured neighbor-role with the one its
+// BGP Roles give (validation.Engine.RoleMismatch).
+type RoleChecker interface {
+	RoleMismatch(ref types.PeerRef, peerASN uint32, negotiated types.BGPRole) (validation.RoleMismatch, bool)
+}
+
+// SetRoleChecker sets where peers' role_mismatch comes from. raven serve
+// passes the validation engine; without it no peer has one.
+func (s *Server) SetRoleChecker(c RoleChecker) { s.roles = c }
+
+func (s *Server) roleMismatch(ref types.PeerRef, p bmp.Peer) *RoleMismatchResponse {
+	if s.roles == nil {
+		return nil
+	}
+	m, ok := s.roles.RoleMismatch(ref, p.ASN, p.NeighborRole())
+	if !ok {
+		return nil
+	}
+	return &RoleMismatchResponse{Configured: m.Configured, Source: m.Source.String(), PeerGroup: m.Group, Negotiated: m.Negotiated.String()}
 }
 
 // routerDirectory maps monitored routers to their BMP Initiation sysNames.
