@@ -694,27 +694,54 @@ func prefixColWidth(prefixes []string) int {
 var validateCmd = &cobra.Command{
 	Use:   "validate",
 	Short: "One-shot validation of a prefix against current RPKI state",
+	Long: `Show how RAVEN validated the routes it holds for --prefix.
+
+With --origin-asn, first show what ROV says of the prefix announced by that
+AS against the daemon's VRPs now (the verdict and every covering VRP),
+whether or not any router has sent such a route; then the routes held for
+the prefix with that origin.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		addr, _ := cmd.Flags().GetString("address")
 		prefix, _ := cmd.Flags().GetString("prefix")
 
 		// One-shot validation against an RTR cache does not exist yet;
-		// these flags were accepted and silently ignored.
-		for _, name := range []string{"origin-asn", "rtr"} {
-			if cmd.Flags().Changed(name) {
-				return fmt.Errorf("--%s is not supported yet; validate reads the running daemon's routes for --prefix", name)
-			}
+		// the flag was accepted and silently ignored.
+		if cmd.Flags().Changed("rtr") {
+			return fmt.Errorf("--rtr is not supported yet; validate reads the running daemon's routes for --prefix")
 		}
 		if prefix == "" {
 			return fmt.Errorf("--prefix is required")
 		}
+		// Clear host bits once, so that the verdict and the route table
+		// are about the same prefix: /api/v1/rov clears them, and
+		// /api/v1/routes matches exactly, so 192.0.2.77/24 would list no
+		// route. A prefix that does not parse goes as typed, for the
+		// daemon to refuse.
+		if p, err := netip.ParsePrefix(prefix); err == nil && p.Masked() != p {
+			fmt.Printf("note: checking %s (host bits of %s cleared)\n", p.Masked(), prefix)
+			prefix = p.Masked().String()
+		}
 
 		params := url.Values{"prefix": {prefix}}
+		var origin uint32
+		withOrigin := cmd.Flags().Changed("origin-asn")
+		if withOrigin {
+			origin, _ = cmd.Flags().GetUint32("origin-asn")
+			params.Set("origin-asn", strconv.FormatUint(uint64(origin), 10))
+			if err := printROVCheck(addr, params); err != nil {
+				return err
+			}
+			fmt.Println()
+		}
+
 		resp, err := apiGet(addr, "/api/v1/routes", params)
 		if err != nil {
 			return err
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return refusedQuery(resp)
+		}
 
 		var routes []struct {
 			Prefix    string `json:"prefix"`
@@ -729,7 +756,11 @@ var validateCmd = &cobra.Command{
 		}
 
 		if len(routes) == 0 {
-			fmt.Println("no routes found for prefix", prefix)
+			if withOrigin {
+				fmt.Printf("no routes found for prefix %s with origin AS%d\n", prefix, origin)
+			} else {
+				fmt.Println("no routes found for prefix", prefix)
+			}
 			return nil
 		}
 
@@ -751,6 +782,49 @@ var validateCmd = &cobra.Command{
 		tw.Flush()
 		return nil
 	},
+}
+
+// printROVCheck prints /api/v1/rov's answer for params (prefix,
+// origin-asn): the verdict, its reason, and every covering VRP with
+// whether it names the origin and allows the prefix length.
+func printROVCheck(addr string, params url.Values) error {
+	resp, err := apiGet(addr, "/api/v1/rov", params)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return refusedQuery(resp)
+	}
+	var r api.ROVCheckResponse
+	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
+		return fmt.Errorf("decode rov answer: %w", err)
+	}
+	fmt.Printf("ROV for %s from AS%d: %s (%s)\n", r.Prefix, r.OriginASN, r.State, r.Code)
+	fmt.Printf("  %s\n", r.Reason)
+	if len(r.CoveringVRPs) == 0 {
+		fmt.Println("no covering VRPs")
+		return nil
+	}
+	fmt.Println()
+	prefixes := make([]string, len(r.CoveringVRPs))
+	for i, v := range r.CoveringVRPs {
+		prefixes[i] = v.Prefix
+	}
+	pw := prefixColWidth(prefixes)
+	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintf(tw, "%-*s\tASN\tMAXLEN\tASN MATCH\tLENGTH OK\n", pw, "COVERING VRP")
+	for _, v := range r.CoveringVRPs {
+		fmt.Fprintf(tw, "%-*s\tAS%d\t/%d\t%s\t%s\n", pw, v.Prefix, v.ASN, v.MaxLength, yesNo(v.ASNMatch), yesNo(v.LengthOK))
+	}
+	return tw.Flush()
+}
+
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
 }
 
 // ─── helpers ───
@@ -803,7 +877,7 @@ func init() {
 
 	// validate flags
 	validateCmd.Flags().String("prefix", "", "prefix to validate (required)")
-	validateCmd.Flags().Uint32("origin-asn", 0, "origin ASN to validate (not supported yet)")
+	validateCmd.Flags().Uint32("origin-asn", 0, "origin ASN: show what ROV says of --prefix from this AS, with its covering VRPs, then only the routes with this origin")
 	validateCmd.Flags().String("rtr", "", "RTR cache address for one-shot mode (not supported yet)")
 }
 

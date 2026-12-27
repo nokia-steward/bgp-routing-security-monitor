@@ -328,6 +328,7 @@ func NewServer(table *routetable.Table, bmpListen *bmp.Listener, vrpStore *store
 	s.mux.HandleFunc("/api/v1/status", s.handleStatus)
 	s.mux.HandleFunc("/api/v1/watch", s.handleWatch)
 	s.mux.HandleFunc("/api/v1/rtr/impact", s.handleImpact)
+	s.mux.HandleFunc("/api/v1/rov", s.handleROV)
 	return s
 }
 

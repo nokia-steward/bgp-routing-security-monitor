@@ -273,8 +273,9 @@ func TestPeersRoleMismatchColumn(t *testing.T) {
 	}
 }
 
-// raven validate rejects --origin-asn and --rtr, which it used to accept and
-// ignore, until one-shot RTR validation exists; --prefix alone still works.
+// raven validate rejects --rtr, which it used to accept and ignore, until
+// one-shot RTR validation exists; --prefix alone still works. --origin-asn
+// is supported since #143 (validate_test.go).
 func TestValidateRejectsUnsupportedFlags(t *testing.T) {
 	var calls int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -286,9 +287,8 @@ func TestValidateRejectsUnsupportedFlags(t *testing.T) {
 		t.Fatalf("--prefix alone: %d API calls, output %q", calls, out)
 	}
 	for _, args := range [][]string{
-		{"--prefix", "1.1.1.0/24", "--origin-asn", "13335"},
 		{"--prefix", "1.1.1.0/24", "--rtr", "rpki.example.net:3323"},
-		{"--prefix", "1.1.1.0/24", "--origin-asn", "0"},
+		{"--prefix", "1.1.1.0/24", "--origin-asn", "13335", "--rtr", "rpki.example.net:3323"},
 	} {
 		rootCmd.SetArgs(append(append([]string{"validate"}, args...), "--address", strings.TrimPrefix(srv.URL, "http://")))
 		err := rootCmd.Execute()

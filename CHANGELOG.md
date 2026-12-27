@@ -83,6 +83,16 @@ the entries below.
   rules (see Fixed).
 
 ### Added
+- What-if ROV lookup (#143): `raven validate --prefix <p> --origin-asn <asn>`
+  prints the RFC 6811 verdict (`Valid`, `Invalid` or `NotFound`, as the
+  `rov` of a route) and its reason for the prefix announced by that AS,
+  against the daemon's VRPs now, with every covering VRP marked by whether
+  it names the AS and allows the prefix length; then the routes held for
+  the prefix with that origin. No route for the pair needs to exist. The
+  verdict is at the new
+  `GET /api/v1/rov?prefix=<p>&origin-asn=<asn>`, which answers 400 for a
+  missing or invalid prefix and an origin-asn missing or 0. `--origin-asn`
+  used to be refused as not supported; `--rtr` still is.
 - Named VRFs (see the [Named VRFs](docs/user-guide/vrfs.md) guide):
   - **config:** `vrfs`, an ordered list of a name, RDs or RD patterns, and
     optionally the routers it applies to (address, CIDR or sysName glob;
@@ -280,6 +290,11 @@ the entries below.
   [Private origins](docs/user-guide/configuration.md#private-origins).
 
 ### Changed
+- `raven validate` clears host bits in `--prefix` before it asks the
+  daemon, with or without `--origin-asn`, printing
+  `note: checking 192.0.2.0/24 (host bits of 192.0.2.77/24 cleared)` first.
+  It used to send the prefix as typed and, matching exactly, list no
+  routes. `/api/v1/routes` is unchanged; `/api/v1/rov` clears them itself.
 - Each route takes about 130 bytes less (8%), and a full revalidation is about 15% faster.
 - SIGUSR1 no longer ends `raven rtr monitor` (Go's default). With several
   caches and `--divergence-dir` it lists every compared cache's differences
