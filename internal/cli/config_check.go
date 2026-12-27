@@ -27,7 +27,8 @@ each unknown key with its path and line, then the first invalid value.
 RAVEN_* environment variables apply, as they do for raven serve.
 
 It also prints the warnings raven serve logs at startup about the config:
-a peer group that can never supply a setting. Warnings do not fail the
+a setting that is accepted but not implemented yet (outputs.kafka,
+outputs.file, bmp.kafka), or a peer group that can never supply a setting. Warnings do not fail the
 check: it exits 0 when raven serve would accept the config, warnings or
 not, and 1 otherwise.`,
 		Args: cobra.NoArgs,
@@ -56,7 +57,7 @@ func runConfigCheck(w io.Writer) error {
 	// What raven serve warns about at startup, from the same checks.
 	var warnings []string
 	if r.Config != nil {
-		warnings = peergroup.Warnings(r.Config.PeerGroups)
+		warnings = append(config.Warnings(r.Config), peergroup.Warnings(r.Config.PeerGroups)...)
 	}
 	for _, wn := range warnings {
 		fmt.Fprintf(w, "%s: warning: %s\n", r.File, wn)
