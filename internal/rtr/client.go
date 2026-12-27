@@ -1356,9 +1356,9 @@ func (c *Client) markExpired() {
 // session had received a Cache Response before it.
 //
 // Code 4 (Unsupported Protocol Version) before the session is established
-// is version negotiation: the client steps down one version, or straight to
-// the cache's own version when its Error Report carries a lower one, and
-// records an informational version_downgrade event, not an error. Code 4 on
+// is version negotiation: the client steps down one version, whatever
+// version the Error Report itself carries, and records an informational
+// version_downgrade event, not an error. Code 4 on
 // an established session, at version 0 or at a pinned version is a fault
 // and recorded as an error. Code 2 (No Data Available) never changes the
 // version.
@@ -1367,10 +1367,10 @@ func (c *Client) errorReport(version uint8, code uint16, payload []byte, establi
 	canFallBack := code == errCodeUnsupportedProtoVer && !c.pinned && c.protoVersion > 0
 	var next uint8
 	if canFallBack {
+		// One version down, whatever version the Error Report carries: some
+		// caches stamp it 0 although they speak 1 (#112). A cache that speaks
+		// only 0 rejects 1 in turn, one reconnect later.
 		next = c.protoVersion - 1
-		if version < c.protoVersion {
-			next = version // the cache's own version, from its Error Report
-		}
 	}
 	negotiating := canFallBack && !established
 
@@ -1410,7 +1410,7 @@ func (c *Client) errorReport(version uint8, code uint16, payload []byte, establi
 
 	case code == errCodeUnsupportedProtoVer:
 		c.log.Warn("cache does not support this RTR protocol version, downgrading",
-			"protocol_version", c.protoVersion, "next_version", next, "error_text", errMsg,
+			"protocol_version", c.protoVersion, "next_version", next, "report_version", version, "error_text", errMsg,
 			"established", established, "reprobe_in", c.reprobeInterval)
 		c.negotiatedVersion = next
 		c.downgradedAt = time.Now()

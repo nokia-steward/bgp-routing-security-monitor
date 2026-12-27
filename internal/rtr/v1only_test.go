@@ -13,7 +13,8 @@ import (
 // Protocol Version) and closes the connection. The client must settle on
 // version 1, keep that one session, and re-probe version 2 once per interval
 // on a separate connection, never reconnecting in a loop. The Error Report's
-// own PDU version varies by cache, so both are covered.
+// own PDU version varies by cache, so all three are covered: one stamped
+// version 0 must not make the client skip version 1 (#112).
 func TestV1OnlyCacheSettlesOnV1WithoutLooping(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -21,6 +22,7 @@ func TestV1OnlyCacheSettlesOnV1WithoutLooping(t *testing.T) {
 	}{
 		{"error report at version 1", 1},
 		{"error report at the rejected version 2", 2},
+		{"error report at version 0, as Cloudflare's cache sends", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cache := rtrtest.NewCache(t)

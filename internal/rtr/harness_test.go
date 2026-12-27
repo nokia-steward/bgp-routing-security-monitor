@@ -231,7 +231,7 @@ func TestVersionNegotiation(t *testing.T) {
 	}{
 		{"v2 cache", v2Cache(), 2, []uint8{2}, nil, 2},
 		{"v1-only cache, code 4", cacheAt(1), 2, []uint8{2, 1}, []string{"unsupported_version"}, 1},
-		{"v0-only cache, code 4 at version 0", cacheAt(0), 2, []uint8{2, 0}, []string{"unsupported_version"}, 0},
+		{"v0-only cache, code 4 at version 0", cacheAt(0), 2, []uint8{2, 1, 0}, []string{"unsupported_version", "unsupported_version"}, 0},
 		{"v0-only cache, code 4 at the rejected version", echo0, 2, []uint8{2, 1, 0},
 			[]string{"unsupported_version", "unsupported_version"}, 0},
 		{"v0-only cache, start at 1", cacheAt(0), 1, []uint8{1, 0}, []string{"unsupported_version"}, 0},
