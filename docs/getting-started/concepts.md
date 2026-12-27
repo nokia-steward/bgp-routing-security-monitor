@@ -195,7 +195,7 @@ from, in this order:
 4. With `validation.aspa-default-procedure: auto`, the session's BGP Roles (RFC 9234).
 5. [`validation.aspa-default-procedure`](../user-guide/configuration.md#validationaspa-default-procedure).
 
-An `aspa-peers` entry, a peer group and a BGP Role each give the neighbor's role: `provider` selects downstream; `customer`, `peer`, `rs` and `rs-client` select upstream. `auto` selects upstream for a session without BGP Roles. Every route reports the procedure it got and where it came from in `aspa_procedure` and `aspa_procedure_source`; see [`raven routes --format wide`](../user-guide/cli-reference.md#raven-routes).
+An `aspa-peers` entry, a peer group and a BGP Role each give the neighbor's role: `provider` selects downstream; `customer`, `peer`, `rs` and `rs-client` select upstream. `auto` selects upstream for a session without BGP Roles, and for a neighbor that says it is a provider when the monitored router announced no role to confirm it. Every route reports the procedure it got and where it came from in `aspa_procedure` and `aspa_procedure_source`; see [`raven routes --format wide`](../user-guide/cli-reference.md#raven-routes).
 
 A Loc-RIB route has no BMP peer to match: it is the router's best path,
 whichever neighbor it came from. RAVEN takes the neighbor AS from the

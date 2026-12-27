@@ -92,3 +92,14 @@ func NeighborRole(local, remote BGPRole) BGPRole {
 	}
 	return remote
 }
+
+// ProcedureRole is the NeighborRole that may choose the ASPA procedure of the
+// session's routes. It is RoleNone for a neighbor that is a provider by its
+// own word alone: provider is the only role verified downstream, which accepts
+// more paths, so a customer or peer could have its leaks accepted.
+func ProcedureRole(local, remote BGPRole) BGPRole {
+	if local == RoleNone && remote == RoleProvider {
+		return RoleNone
+	}
+	return NeighborRole(local, remote)
+}

@@ -179,7 +179,8 @@ monitored router announced one), `remote` (only the neighbor did, so nothing
 confirms it), `none`, or `invalid` (a role RAVEN cannot use, or two that do
 not correspond). With
 [`aspa-default-procedure: auto`](configuration.md#aspa-auto), it shows how
-many sessions `auto` has a role for.
+many sessions `auto` has a role for. In `remote`, a neighbor that says it is a
+`provider` keeps the default procedure.
 
 `raven_bgp_role_mismatch` counts the sessions that are up whose configured
 `neighbor-role` is not the one their BGP Roles give. A series appears with

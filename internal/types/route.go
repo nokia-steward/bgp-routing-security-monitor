@@ -26,10 +26,10 @@ type Route struct {
 	PeerDistinguisher uint64
 	PeerType          uint8
 	// NeighborRole is the neighbor's role on the session the route was
-	// learned over, from the BGP Roles (RFC 9234) in its Peer Up (see the
-	// NeighborRole function). RoleNone when they give none, and on iBGP
-	// sessions and Loc-RIB instances. ASPA verification uses it with
-	// aspa-default-procedure: auto.
+	// learned over, from the BGP Roles (RFC 9234) in its Peer Up (see
+	// ProcedureRole). RoleNone when they give none, or only the neighbor's
+	// claim to be a provider, and on iBGP sessions and Loc-RIB instances.
+	// ASPA verification uses it with aspa-default-procedure: auto.
 	NeighborRole BGPRole
 	PeerAddr     netip.Addr
 	PeerASN      uint32

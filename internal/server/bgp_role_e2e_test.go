@@ -68,7 +68,8 @@ func TestE2EBGPRoleProcedure(t *testing.T) {
 		{"both, route server", rolePeerAt("198.18.0.5", 64505, roleRSClient, roleRS), "upstream", "bgp-role"},
 		{"ours only, provider", rolePeerAt("198.18.0.6", 64506, roleCustomer, nil), "downstream", "bgp-role"},
 		{"ours only, rs-client", rolePeerAt("198.18.0.7", 64507, roleRS, nil), "upstream", "bgp-role"},
-		{"theirs only, provider", rolePeerAt("198.18.0.8", 64508, nil, roleProvider), "downstream", "bgp-role"},
+		{"theirs only, provider", rolePeerAt("198.18.0.8", 64508, nil, roleProvider), "upstream", "default"},
+		{"theirs only, customer", rolePeerAt("198.18.0.13", 64513, nil, roleCustomer), "upstream", "bgp-role"},
 		{"none", rolePeerAt("198.18.0.9", 64509, nil, nil), "upstream", "default"},
 		{"invalid", rolePeerAt("198.18.0.10", 64520, nil, []byte{9}), "upstream", "default"},
 		{"claims to be our provider's provider", rolePeerAt("198.18.0.11", 64521, roleProvider, roleProvider), "upstream", "bgp-role"},
@@ -107,11 +108,14 @@ func TestE2EBGPRoleProcedure(t *testing.T) {
 		t.Errorf("a route of AS64530 with the peer entry of AS64531: role %q, ASPA %s; want none, and the leak found", r.NeighborRole, r.ASPA.State)
 	}
 
-	// The role survives an RTR update's revalidation.
-	provider := netip.MustParseAddr("198.18.0.8")
+	// The role survives an RTR update's revalidation, and a claim to be a
+	// provider still does not count.
 	h.rtrUpdate(rtrtest.Delta{AnnounceASPAs: []rtrtest.ASPASet{{Customer: 64511, Providers: []uint32{64500}}}})
-	if r := h.peerRoute(prefix, provider); r.ASPA.Procedure != types.ASPADownstream || r.ASPA.ProcedureSource != types.ASPASourceBGPRole {
+	if r := h.peerRoute(prefix, netip.MustParseAddr("198.18.0.6")); r.ASPA.Procedure != types.ASPADownstream || r.ASPA.ProcedureSource != types.ASPASourceBGPRole {
 		t.Errorf("after revalidation: %s from %s, want downstream from bgp-role", r.ASPA.Procedure, r.ASPA.ProcedureSource)
+	}
+	if r := h.peerRoute(prefix, netip.MustParseAddr("198.18.0.8")); r.ASPA.Procedure != types.ASPAUpstream || r.ASPA.ProcedureSource != types.ASPASourceDefault {
+		t.Errorf("claimed provider after revalidation: %s from %s, want upstream from default", r.ASPA.Procedure, r.ASPA.ProcedureSource)
 	}
 }
 
@@ -230,4 +234,28 @@ func TestE2ERoleMismatch(t *testing.T) {
 	h.feed.Close()
 	waitUntil(t, "the BMP session's end", func() bool { return peers() == 0 })
 	check("after the BMP session", 0, map[string]float64{"both": 0, "local": 0, "remote": 0, "none": 0, "invalid": 0})
+}
+
+// A neighbor that alone says it is a provider does not choose the procedure,
+// but its claim still shows up when it contradicts the config.
+func TestE2ERoleMismatchWithClaimedProvider(t *testing.T) {
+	h := startE2E(t, e2eConfig{aspas: roleASPAs, config: func(c *config.Config) {
+		autoProcedure(c)
+		c.Validation.ASPAPeers = []config.ASPAPeer{{Address: "198.18.0.2", NeighborRole: "customer"}}
+	}})
+	h.ready()
+	h.feed.PeerUp(rolePeerAt("198.18.0.2", 64502, nil, roleProvider))
+	want := api.RoleMismatchResponse{Configured: "customer", Source: "config-address", Negotiated: "provider"}
+	waitUntil(t, "the peer's role_mismatch", func() bool {
+		for _, p := range h.status().BMP {
+			if p.Addr == "198.18.0.2" && p.RoleMismatch != nil {
+				return *p.RoleMismatch == want
+			}
+		}
+		return false
+	})
+	h.s.updateRoleMetrics()
+	if got := gaugeValue(t, "raven_bgp_role_sessions", map[string]string{"router": "e2e-router", "state": "remote"}); got != 1 {
+		t.Errorf("raven_bgp_role_sessions{state=remote} %v, want 1", got)
+	}
 }

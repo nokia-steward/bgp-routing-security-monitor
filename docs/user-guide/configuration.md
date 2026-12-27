@@ -408,7 +408,8 @@ session announced from the session's Peer Up:
 | `peer` | `peer` or none | `peer` | `upstream` | yes |
 | `rs-client` | `rs` or none | `rs` | `upstream` | no |
 | `rs` | `rs-client` or none | `rs-client` | `upstream` | yes |
-| none | any role | that role | as above | as above |
+| none | `provider` | not confirmed | `upstream` | no |
+| none | any other role | that role | as above | as above |
 | none | none | not known | `upstream` | no |
 | `invalid` | any | not known | `upstream` | no |
 
@@ -422,10 +423,13 @@ These routes report `aspa_procedure_source: bgp-role`. Things to know:
   [`raven_bgp_role_mismatch`](observability.md#bgp-roles). It does so with
   every `aspa-default-procedure`, not only `auto`.
 - **A role only the neighbor announced is its own claim.** The router does
-  not check it. A neighbor that calls itself `provider` gets the
-  `downstream` procedure, which finds fewer leaks. Configure a role on your
-  router (`local-role` in FRR), or map the peer in `aspa-peers`.
-  `raven_bgp_role_sessions{state="remote"}` counts these sessions.
+  not check it. So a neighbor that calls itself `provider` does not get the
+  `downstream` procedure, which finds fewer leaks: its routes report
+  `aspa_procedure_source: default`. If it is your provider, its ordinary
+  routes can then be `Invalid`: configure a role on your router (`local-role
+  customer` in FRR), or map the peer in `aspa-peers`.
+  `raven_bgp_role_sessions{state="remote"}` counts the sessions where only the
+  neighbor announced a role.
 - **iBGP sessions and Loc-RIB routes have no BGP Role**, so `auto` verifies
   them upstream. A best path learned from a provider can then be `Valid` in
   Adj-RIB-In and `Invalid` in Loc-RIB. Map your providers with `aspa-peers`

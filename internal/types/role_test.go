@@ -45,6 +45,26 @@ func TestNeighborRole(t *testing.T) {
 	}
 }
 
+// Only a provider by the neighbor's word alone does not choose the procedure:
+// the router's own role, and every other claim, does.
+func TestProcedureRole(t *testing.T) {
+	for local := RoleNone; local <= RoleInvalid; local++ {
+		for remote := RoleNone; remote <= RoleInvalid; remote++ {
+			want := NeighborRole(local, remote)
+			if local == RoleNone && remote == RoleProvider {
+				want = RoleNone
+			}
+			got := ProcedureRole(local, remote)
+			if got != want {
+				t.Errorf("ProcedureRole(local %q, remote %q) = %q, want %q", local, remote, got, want)
+			}
+			if got == RoleProvider && local != RoleCustomer {
+				t.Errorf("ProcedureRole(local %q, remote %q) is provider, without the router's word", local, remote)
+			}
+		}
+	}
+}
+
 func TestParseBGPRole(t *testing.T) {
 	for r := RoleNone; r <= RoleInvalid; r++ {
 		if got := ParseBGPRole(r.String()); got != r {

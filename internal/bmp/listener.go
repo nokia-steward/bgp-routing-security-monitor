@@ -861,7 +861,7 @@ func (l *Listener) parseRoutes(rm BMPRouteMonitoring, routerAddr netip.Addr) ([]
 		if p.ASN == rm.PerPeer.PeerASN {
 			// Another AS is another peer: FRR 10.2.5 reports peers in VRFs
 			// as global, so two with one address share the entry.
-			neighborRole = p.NeighborRole()
+			neighborRole = types.ProcedureRole(p.LocalRole, p.RemoteRole)
 		}
 	}
 	l.peerMu.RUnlock()
