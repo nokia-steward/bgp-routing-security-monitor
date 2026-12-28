@@ -771,34 +771,42 @@ units of the [NDJSON v1 contract](../reference/telemetry-ndjson.md):
 
 Show how RAVEN validated the routes it holds for one prefix, with the reason
 for each ROV result. Use it to answer "why is this prefix `origin-invalid`?"
-from the daemon's live state.
+from the daemon's live state. With `--origin-asn`, it also answers "what
+would ROV say if this AS announced this prefix?", whether or not any router
+has sent such a route.
 
 ```bash
 raven validate --prefix 203.0.113.0/24
+raven validate --prefix 203.0.113.0/24 --origin-asn 64511
 ```
 
-`raven validate` reads the route table of a running daemon, so it needs
-`raven serve` running and the prefix received over BMP. It does not validate
-a prefix the routers have not sent; for a prefix RAVEN has not seen, it
-prints `no routes found for prefix 203.0.113.0/24`.
+`raven validate` asks a running daemon, so it needs `raven serve` running.
+Without `--origin-asn` it reads the daemon's route table: for a prefix the
+routers have not sent, it prints `no routes found for prefix 203.0.113.0/24`.
+
+`raven validate` clears host bits in `--prefix` before it asks anything, so
+the verdict and the route table are about the same prefix, and says so on
+a first line:
+
+```text
+note: checking 203.0.113.0/24 (host bits of 203.0.113.77/24 cleared)
+```
+
+This differs from `raven routes`, whose default exact match keeps host bits
+and so lists no routes for `203.0.113.77/24`.
 
 **Flags:**
 
 | Flag | Description |
 |---|---|
-| `--prefix` | Prefix to look up, exact match (required) |
-| `--origin-asn` | Not supported yet: `raven validate` exits with an error if you pass it |
+| `--prefix` | Prefix to look up, exact match (required). Host bits are cleared first (see below) |
+| `--origin-asn` | Origin AS to check the prefix for: print the ROV verdict for the pair and every covering VRP, then only the routes held for the prefix with this origin (see [What-if lookup](#what-if-lookup)) |
 | `--rtr` | Not supported yet: `raven validate` exits with an error if you pass it |
 
-Both flags are reserved for one-shot validation against an RTR cache, which
-does not exist yet. Earlier releases accepted them and silently ignored
-them; RAVEN now refuses them so that you never read a result for an origin
-you did not get. With either flag, `raven validate` prints, and exits with
-status 1:
-
-```text
-Error: --origin-asn is not supported yet; validate reads the running daemon's routes for --prefix
-```
+`--rtr` is reserved for one-shot validation against an RTR cache, which
+does not exist yet. Earlier releases accepted it and silently ignored it;
+RAVEN now refuses it so that you never read a result from a cache you did
+not ask. With it, `raven validate` prints, and exits with status 1:
 
 ```text
 Error: --rtr is not supported yet; validate reads the running daemon's routes for --prefix
@@ -831,6 +839,74 @@ PREFIX                    PEER          ORIGIN   ROV    POSTURE      REASON
 203.0.113.0/24            198.51.100.7  AS64502  Valid  origin-only  matches VRP {203.0.113.0/24, AS64502, /24}
 203.0.113.0/24            0.0.0.0       AS64502  Valid  origin-only  matches VRP {203.0.113.0/24, AS64502, /24}
 ```
+
+### What-if lookup
+
+With `--origin-asn`, `raven validate` first validates the pair against the
+daemon's VRPs as they are now (RFC 6811), as a route with that prefix whose
+AS_PATH ends in that AS would be validated. No route needs to exist: use it
+to check a prefix before it is announced, or what a hijack from another AS
+would look like. A private origin AS is checked as it is; peer groups'
+`private-origin-as` does not apply, since no peer is named.
+
+```bash
+raven validate --prefix 203.0.113.128/25 --origin-asn 64502
+```
+
+```text
+ROV for 203.0.113.128/25 from AS64502: Invalid (invalid_length)
+  prefix length /25 exceeds maxLength /24 of VRP 203.0.113.0/24 AS64502
+
+COVERING VRP              ASN      MAXLEN  ASN MATCH  LENGTH OK
+203.0.0.0/16              AS64500  /24     no         no
+203.0.113.0/24            AS64502  /24     yes        no
+
+no routes found for prefix 203.0.113.128/25 with origin AS64502
+```
+
+The first line is the verdict, `Valid`, `Invalid` or `NotFound` as `ROV`
+gives it for a route, with its reason code (see [ROV reasons](#rov-reasons));
+the second, the reason, as `REASON` gives it. A prefix is `Valid` when a
+covering VRP has both `ASN MATCH` and `LENGTH OK`. The table lists every
+covering VRP, shortest prefix first; a prefix no VRP covers prints
+`no covering VRPs`.
+
+Then come the routes RAVEN holds for the prefix with that origin, in the
+table above, or `no routes found for prefix <prefix> with origin AS<asn>`.
+
+`--origin-asn 0` is refused: AS0 originates nothing (RFC 7607).
+
+The verdict comes from `GET /api/v1/rov?prefix=<prefix>&origin-asn=<asn>`:
+
+```json
+{
+  "prefix": "203.0.113.128/25",
+  "origin_asn": 64502,
+  "state": "Invalid",
+  "code": "invalid_length",
+  "reason": "prefix length /25 exceeds maxLength /24 of VRP 203.0.113.0/24 AS64502",
+  "deciding_vrp": {"prefix": "203.0.113.0/24", "asn": 64502, "max_length": 24},
+  "covering_vrps": [
+    {"prefix": "203.0.0.0/16", "asn": 64500, "max_length": 24, "asn_match": false, "length_ok": false},
+    {"prefix": "203.0.113.0/24", "asn": 64502, "max_length": 24, "asn_match": true, "length_ok": false}
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `prefix` | The prefix checked, host bits cleared (as `/api/v1/routes` clears them for `match=covering` and `match=longer`) |
+| `origin_asn` | The origin AS checked |
+| `state` | `Valid`, `Invalid` or `NotFound` (RFC 6811), spelt as `rov` on a route |
+| `code` | Why: `valid`, `not_found`, `invalid_length`, `invalid_origin` or `invalid_as0`, as `rov_reason_code` on a route |
+| `reason` | The reason, as `rov_reason` on a route |
+| `deciding_vrp` | The VRP the reason names. Omitted for `NotFound` |
+| `covering_vrps` | Every VRP covering the prefix, shortest prefix first, never cut short; `[]` when none does. `asn_match`: the VRP names the origin AS. `length_ok`: the prefix is no longer than its `max_length` |
+
+A missing or invalid `prefix`, or an `origin-asn` that is missing, not a
+number from 1 to 4294967295, or 0, is answered `400 Bad Request` with the
+reason as plain text, for example `origin-asn is required`. Any method other
+than GET is answered `405`.
 
 ---
 

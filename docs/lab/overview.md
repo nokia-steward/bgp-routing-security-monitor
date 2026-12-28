@@ -263,11 +263,12 @@ regression:
 | `leak` | 145.102.136.0/22 valid for AS1199, and RAVEN holding an ASPA for AS1199 that lists AS1103 |
 | `hijack6` | 2001:db8:2121::/48 valid for AS64496, so AS65099 is invalid |
 
-The ASPA record is read from RAVEN itself (`raven aspa --asn 1199`). RAVEN has
-no VRP lookup (`raven validate` reads only routes already in its table), so
-VRPs are checked with Routinator's validity API, the cache RAVEN syncs from
-(`ROUTINATOR_HTTP`, default `http://127.0.0.1:8323`). Each missing input
-prints an `ENV` line, and check.sh skips that scenario's checks.
+The ASPA record is read from RAVEN itself (`raven aspa --asn 1199`). VRPs are
+checked with Routinator's validity API, the cache RAVEN syncs from
+(`ROUTINATOR_HTTP`, default `http://127.0.0.1:8323`). RAVEN can now answer
+the same question itself (`raven validate --prefix <p> --origin-asn <asn>`),
+but check.sh still asks Routinator. Each missing input prints an `ENV` line,
+and check.sh skips that scenario's checks.
 
 **Exit codes**
 
