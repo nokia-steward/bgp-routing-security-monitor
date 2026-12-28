@@ -77,9 +77,12 @@ func checkIndexes(t *testing.T, tbl *Table, origins []uint32, postures []types.S
 	byOrigin := map[uint32][]*types.Route{}
 	byPosture := map[types.SecurityPosture][]*types.Route{}
 	counts := map[types.SecurityPosture]uint64{}
+	perPeer := map[PeerPosture]int64{}
 	for _, r := range tbl.All() {
 		byPrefix[r.Prefix] = append(byPrefix[r.Prefix], r)
 		byOrigin[r.OriginASN()] = append(byOrigin[r.OriginASN()], r)
+		// Every RIB, pending for a route not validated yet.
+		perPeer[PeerPosture{Peer: r.Peer(), RIB: r.RIBType, Posture: types.PostureOf(r)}]++
 		// The posture index lists a route not validated yet as pending.
 		if types.DefaultView.Has(r.RIBType) {
 			p := types.PostureOf(r)
@@ -110,6 +113,9 @@ func checkIndexes(t *testing.T, tbl *Table, origins []uint32, postures []types.S
 	}
 	if got := tbl.CountByPosture(); !maps.Equal(got, counts) {
 		t.Errorf("CountByPosture = %v, scan %v", got, counts)
+	}
+	if got := tbl.PeerPostureCounts(); !maps.Equal(got, perPeer) {
+		t.Errorf("PeerPostureCounts = %v, scan %v", got, perPeer)
 	}
 }
 

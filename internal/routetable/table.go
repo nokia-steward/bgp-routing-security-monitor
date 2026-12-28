@@ -65,6 +65,11 @@ type shard struct {
 	// address) and RIB type. It changes exactly when routes does: a key
 	// added, or a key removed.
 	perPeer map[types.PeerRef]*types.RIBCounts
+
+	// perPosture counts the shard's routes by peer, RIB type and posture
+	// (types.PostureOf), in every RIB, for the per-peer route metric. It
+	// changes when routes does, and when Replace revalidates a route.
+	perPosture map[PeerPosture]int64
 }
 
 // ownerKey is an owner index entry: a BMP session and one peer it reports,
@@ -123,6 +128,25 @@ func (s *shard) disown(r *types.Route) {
 		if len(set) == 0 {
 			delete(s.owned, k)
 		}
+	}
+}
+
+// PeerPosture is one peer's routes in one RIB with one posture.
+type PeerPosture struct {
+	Peer    types.PeerRef
+	RIB     types.RIBType
+	Posture types.SecurityPosture
+}
+
+// countPosture adds delta to the count of the peer, RIB and posture of r,
+// the route under key. The caller holds s.mu. Routes in the table are never
+// changed in place (see Replace), so a route leaves the count it was added to.
+func (s *shard) countPosture(key types.RouteKey, r *types.Route, delta int64) {
+	k := PeerPosture{Peer: key.Peer, RIB: key.RIBType, Posture: types.PostureOf(r)}
+	if n := s.perPosture[k] + delta; n == 0 {
+		delete(s.perPosture, k)
+	} else {
+		s.perPosture[k] = n
 	}
 }
 
@@ -200,6 +224,7 @@ func New() *Table {
 		t.shards[i].routes = make(map[types.RouteKey]*types.Route)
 		t.shards[i].owned = make(map[ownerKey]routeSet)
 		t.shards[i].perPeer = make(map[types.PeerRef]*types.RIBCounts)
+		t.shards[i].perPosture = make(map[PeerPosture]int64)
 	}
 	return t
 }
@@ -221,6 +246,14 @@ func (t *Table) Insert(route *types.Route) {
 			s.perPeer[key.Peer] = c
 		}
 		c[key.RIBType]++
+	}
+	// The stored pointer inserted again keeps its posture count: routes in the
+	// table are never changed in place (see Replace).
+	if old != route {
+		if old != nil {
+			s.countPosture(key, old, -1)
+		}
+		s.countPosture(key, route, 1)
 	}
 	// Re-inserting the stored pointer itself changes nothing in the owner
 	// index.
@@ -355,6 +388,7 @@ func (t *Table) withdrawOne(key types.RouteKey, pred func(*types.Route) bool) bo
 				delete(s.perPeer, key.Peer)
 			}
 		}
+		s.countPosture(key, route, -1)
 		t.reindexASN(route, nil)
 		t.reindexPosture(route, nil)
 	}
@@ -571,6 +605,8 @@ func (t *Table) Replace(old, updated *types.Route) bool {
 	delete(set, old)
 	set[updated] = struct{}{}
 
+	s.countPosture(key, old, -1)
+	s.countPosture(key, updated, 1)
 	t.reindexASN(old, updated)
 	if types.DefaultView.Has(key.RIBType) {
 		t.reindexPosture(old, updated)
@@ -859,6 +895,23 @@ func (t *Table) PeerRouteCounts() map[types.PeerRef]types.RIBCounts {
 				sum[r] += c[r]
 			}
 			out[p] = sum
+		}
+		s.mu.RUnlock()
+	}
+	return out
+}
+
+// PeerPostureCounts returns how many routes the table holds for each peer,
+// per RIB type and posture (types.PostureOf: pending for a route not
+// validated yet), in every RIB. Entries with none are absent. It reads each
+// shard's counts, not its routes.
+func (t *Table) PeerPostureCounts() map[PeerPosture]int64 {
+	out := make(map[PeerPosture]int64)
+	for i := range t.shards {
+		s := &t.shards[i]
+		s.mu.RLock()
+		for k, n := range s.perPosture {
+			out[k] += n
 		}
 		s.mu.RUnlock()
 	}
