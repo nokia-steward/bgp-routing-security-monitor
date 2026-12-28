@@ -364,6 +364,12 @@ the entries below.
 - Each route takes about 370 bytes less (23%), and queries by origin AS or posture are at least 5 times faster in the table.
 
 ### Fixed
+- When a cache rejected RTR version 2 with an Error Report stamped version 0
+  (seen with Cloudflare's cache), RAVEN dropped straight to version 0, even
+  where the cache speaks version 1. It now steps down one version at a time,
+  so it settles on version 1 where the cache has it and keeps End of Data's
+  refresh, retry and expire intervals; a cache that speaks only version 0
+  costs one more reconnect (#112).
 - `raven check stealthy` showed a `secured` or `path-only` route's RIB state
   as `SUSPICIOUS` (`posture=secured`): only `origin-only` and `unverified`
   were known clean. Both are `CLEAN` now.
