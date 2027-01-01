@@ -74,10 +74,10 @@ const maxConfigDepth = 64
 // document of a multi-document file is read, as viper does.
 //
 // A key that exists in the schema but means nothing for its context is not
-// reported: TriggerConfig and ActionConfig hold the fields of every trigger
-// and action type, so `postures` on a prefix trigger is a known key.
-// TODO(PR4): per-type checking of trigger and action keys arrives with the
-// new rule types and the must-fire default-route rules.
+// reported here: TriggerConfig and ActionConfig hold the fields of every
+// trigger and action type, so `postures` on a prefix trigger is a known
+// key. Config validation rejects such a trigger key (CheckTriggerKeys);
+// action keys are not checked per action type.
 func UnknownKeysYAML(data []byte) ([]UnknownKey, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {

@@ -82,8 +82,9 @@ type Subject struct {
 	PeerType uint8
 	Peer     netip.Addr // unmapped; the zero address for a Loc-RIB instance
 	PeerASN  uint32
-	// PeerGroup is the peer's group, "" if none.
-	PeerGroup string
+	// PeerGroups are the peer-groups entries the peer matched, in config
+	// order; none if it matched none. A peer can be in several groups.
+	PeerGroups []string
 }
 
 // Parse reads a Config. Errors name the dimension and the value.
@@ -171,7 +172,7 @@ func (s *Scope) SinglePeer() (netip.Addr, bool) {
 // Matches reports whether x is in the scope.
 func (s *Scope) Matches(x Subject) bool {
 	return s.matchRouter(x) && s.matchVRF(x.VRF) && s.matchRD(x.RD) &&
-		s.matchPeer(x.Peer) && s.matchASN(x.PeerASN) && s.matchGroup(x.PeerGroup)
+		s.matchPeer(x.Peer) && s.matchASN(x.PeerASN) && s.matchGroups(x.PeerGroups)
 }
 
 func (s *Scope) matchRouter(x Subject) bool {
@@ -235,8 +236,18 @@ func (s *Scope) matchASN(asn uint32) bool {
 	return false
 }
 
-func (s *Scope) matchGroup(g string) bool {
-	return len(s.PeerGroups) == 0 || (g != "" && slices.Contains(s.PeerGroups, g))
+// matchGroups reports whether any of the subject's groups is listed. A
+// subject in no group never matches a peer-group scope.
+func (s *Scope) matchGroups(gs []string) bool {
+	if len(s.PeerGroups) == 0 {
+		return true
+	}
+	for _, g := range gs {
+		if g != "" && slices.Contains(s.PeerGroups, g) {
+			return true
+		}
+	}
+	return false
 }
 
 // RouterPattern matches a monitored router by address or CIDR, or by a

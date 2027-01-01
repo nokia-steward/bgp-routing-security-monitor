@@ -6,6 +6,7 @@ package events
 import (
 	"crypto/rand"
 	"fmt"
+	"net/netip"
 	"time"
 
 	"github.com/nokia-steward/bgp-routing-security-monitor/internal/external"
@@ -48,14 +49,63 @@ const (
 	// with an rtr_update_impact trigger whose thresholds it reaches. Route
 	// is nil. Only notification actions run for it.
 	EventTypeRTRUpdateImpact EventType = "rtr_update_impact"
+	// EventTypePeerDown fires once per BMP peer instance whose routes a
+	// withdraw-all removed: a BMP Peer Down, or the end (or supersession)
+	// of the BMP session that owned them. PeerDown says which instance and how many routes;
+	// Route is nil. Route conditions (prefix, rib, posture, asn) never
+	// match it. Only notification actions run for it.
+	EventTypePeerDown EventType = "peer_down"
 )
 
 // notificationOnly reports whether events of type t reach notification
-// actions only (webhook, log), never FlowSpec: they are about an RTR cache
-// or many routes, not one route.
+// actions only (webhook, log), never FlowSpec or enrichers: they are about
+// an RTR cache, many routes or a peer instance, not one route.
 func notificationOnly(t EventType) bool {
 	return t == EventTypeRTRBulkChange || t == EventTypeRTRStale || t == EventTypeRTRDataRegressed ||
-		t == EventTypeRTRUpdateImpact
+		t == EventTypeRTRUpdateImpact || t == EventTypePeerDown
+}
+
+// Why a peer_down event's routes were withdrawn (PeerDown.Cause).
+const (
+	// PeerDownCausePeerDown is a BMP Peer Down message for the instance.
+	PeerDownCausePeerDown = "peer_down"
+	// PeerDownCauseSessionEnd is the end of the BMP session that owned the
+	// instance's routes: the router closed it, or it was lost.
+	PeerDownCauseSessionEnd = "session_end"
+	// PeerDownCauseSessionSuperseded is the end of a BMP session that a
+	// newer session from the same router had replaced: the routes of the
+	// instance that the newer session had not re-announced by then.
+	PeerDownCauseSessionSuperseded = "session_superseded"
+)
+
+// PeerDown is what a peer_down event reports: one BMP peer instance, as one
+// monitored router reports it, and the routes its withdraw-all removed.
+// The event's VRF, RouterName and PeerGroups name the instance's VRF, the
+// router's sysName and the instance's peer groups.
+type PeerDown struct {
+	// Router is the monitored router (its BMP source address).
+	Router netip.Addr
+	// Peer is the BGP peer's address, as the BMP per-peer header gives
+	// it: 0.0.0.0 for a Loc-RIB instance (RFC 9069).
+	Peer netip.Addr
+	// PeerASN is the peer's AS, as its routes carried it; for a Loc-RIB
+	// instance, the router's own AS. 0 when no route was removed and the
+	// Peer Down did not say.
+	PeerASN uint32
+	// Distinguisher is the BMP per-peer header's Peer Distinguisher: 0 for
+	// the global instance.
+	Distinguisher uint64
+	// PeerType is the BMP peer type (types.PeerTypeGlobal, ...).
+	PeerType uint8
+	// Cause is PeerDownCausePeerDown, PeerDownCauseSessionEnd or
+	// PeerDownCauseSessionSuperseded.
+	Cause string
+	// Routes is how many of the instance's routes the withdraw-all
+	// removed, Adj-RIB-Out routes not counted: the routes it detached from
+	// the table in stream order, when the withdrawal was applied. A route
+	// re-announced while the rest are still being removed is counted, as
+	// it was withdrawn first.
+	Routes int
 }
 
 // DataChange is what an rtr_stale or rtr_data_regressed event reports about
@@ -122,10 +172,20 @@ type Event struct {
 	Type      EventType
 	// Route is the BGP route associated with this event. Nil for CacheUnhealthy events.
 	Route *types.Route
-	// VRF is Route's VRF name: a configured vrfs name, global for
-	// distinguisher 0, or "" when no configured VRF names its RD. Set by
-	// raven serve when it emits a route event; empty without a route.
+	// VRF is Route's VRF name, or a peer_down event's instance's: a
+	// configured vrfs name, global for distinguisher 0, or "" when no
+	// configured VRF names its RD. Set by raven serve when it emits a
+	// route or peer_down event; empty on other events.
 	VRF string
+	// RouterName is the monitored router's BMP sysName, "" until its
+	// Initiation has been seen; PeerGroups are the peer-groups entries the
+	// event's peer instance matched, in config order. Set by raven serve
+	// on route and peer_down events, for the router and peer_group
+	// triggers and the payloads.
+	RouterName string
+	PeerGroups []string
+	// PeerDown is set on EventTypePeerDown events only.
+	PeerDown *PeerDown
 	// OldPosture is the security posture before the change; empty for EventTypeNewRoute.
 	OldPosture types.SecurityPosture
 	// NewPosture is the current security posture after validation.
